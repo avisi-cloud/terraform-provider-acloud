@@ -77,6 +77,16 @@ func dataSourceNodepool() *schema.Resource {
 				Computed:    true,
 				Description: securityUpdatesOnJoinDescription,
 			},
+			"enable_node_reboots": {
+				Type:        schema.TypeBool,
+				Computed:    true,
+				Description: enableNodeRebootsDescription,
+			},
+			"node_reboot_strategy": {
+				Type:        schema.TypeString,
+				Computed:    true,
+				Description: nodeRebootStrategyDescription,
+			},
 			"boot_disk_source": {
 				Type:        schema.TypeString,
 				Computed:    true,
@@ -127,6 +137,7 @@ func dataNodepoolRead(ctx context.Context, d *schema.ResourceData, m interface{}
 	d.Set("auto_scaling", nodePool.AutoScaling)
 	d.Set("availability_zone", nodePool.AvailabilityZone)
 	d.Set("security_updates_on_join", string(nodePool.SecurityUpdatesOnJoin))
+	setNodepoolReboots(d, nodePool)
 	setNodepoolBootDisk(d, nodePool)
 	return nil
 }

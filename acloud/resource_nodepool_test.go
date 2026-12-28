@@ -32,6 +32,8 @@ type fakeNodePoolAPI struct {
 	bootDiskSource        acloudapi.NodePoolBootDiskSource
 	volumeSize            *int
 	securityUpdatesOnJoin acloudapi.NodePoolSecurityUpdatesOnJoin
+	enableNodeReboots     bool
+	nodeRebootStrategy    acloudapi.NodePoolRebootStrategy
 	requests              int
 	createBodies          []map[string]json.RawMessage
 	updateBodies          []map[string]json.RawMessage
@@ -96,7 +98,7 @@ func (api *fakeNodePoolAPI) record(r *http.Request, bodies *[]map[string]json.Ra
 	return body
 }
 
-// apply stores the sent boot disk and join update settings; like platform-api, choosing the node type disk clears the size.
+// apply stores the sent boot disk, join update and node reboot settings; like the API, choosing the node type disk clears the size.
 func (api *fakeNodePoolAPI) apply(body map[string]json.RawMessage) {
 	api.mu.Lock()
 	defer api.mu.Unlock()
@@ -132,6 +134,24 @@ func (api *fakeNodePoolAPI) apply(body map[string]json.RawMessage) {
 		}
 		api.securityUpdatesOnJoin = securityUpdatesOnJoin
 	}
+	// Unlike the other settings, a request without enableNodeReboots turns it off.
+	api.enableNodeReboots = false
+	if raw, ok := body["enableNodeReboots"]; ok {
+		if err := json.Unmarshal(raw, &api.enableNodeReboots); err != nil {
+			api.t.Errorf("enableNodeReboots in request body is not a boolean: %s", raw)
+		}
+	}
+	if raw, ok := body["nodeRebootStrategy"]; ok {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			api.t.Errorf("nodeRebootStrategy in request body is not a string: %s", raw)
+		}
+		nodeRebootStrategy, err := acloudapi.ParseNodePoolRebootStrategy(value)
+		if err != nil {
+			api.t.Errorf("invalid nodeRebootStrategy in request body: %v", err)
+		}
+		api.nodeRebootStrategy = nodeRebootStrategy
+	}
 }
 
 func (api *fakeNodePoolAPI) nodePool() acloudapi.NodePool {
@@ -147,6 +167,8 @@ func (api *fakeNodePoolAPI) nodePool() acloudapi.NodePool {
 		BootDiskSource:        api.bootDiskSource,
 		VolumeSize:            api.volumeSize,
 		SecurityUpdatesOnJoin: api.securityUpdatesOnJoin,
+		EnableNodeReboots:     api.enableNodeReboots,
+		NodeRebootStrategy:    api.nodeRebootStrategy,
 	}
 }
 
@@ -192,7 +214,7 @@ func nodepoolRawConfig(t *testing.T, config map[string]interface{}) cty.Value {
 }
 
 // nodepoolState returns the state of an existing node pool. An empty bootDiskSource leaves both boot disk attributes
-// out, like state written by a provider version without them.
+// out, and the node reboot attributes are always left out, like state written by a provider version without them.
 func nodepoolState(t *testing.T, bootDiskSource acloudapi.NodePoolBootDiskSource, volumeSize int) *terraform.InstanceState {
 	t.Helper()
 	d := schema.TestResourceDataRaw(t, resourceNodepool().Schema, nodepoolConfig(nil))
@@ -201,6 +223,8 @@ func nodepoolState(t *testing.T, bootDiskSource acloudapi.NodePoolBootDiskSource
 	state := d.State()
 	delete(state.Attributes, "boot_disk_source")
 	delete(state.Attributes, "volume_size")
+	delete(state.Attributes, "enable_node_reboots")
+	delete(state.Attributes, "node_reboot_strategy")
 	if bootDiskSource != "" {
 		state.Attributes["boot_disk_source"] = string(bootDiskSource)
 		state.Attributes["volume_size"] = strconv.Itoa(volumeSize)
@@ -630,6 +654,248 @@ func TestResourceNodepoolUpdateSecurityUpdatesOnJoin(t *testing.T) {
 			assertJSONKey(t, api.updateBodies[0], "securityUpdatesOnJoin", `"`+string(tt.to)+`"`)
 			if got := newState.Attributes["security_updates_on_join"]; got != string(tt.to) {
 				t.Fatalf("security_updates_on_join in state after update = %q, want %q", got, tt.to)
+			}
+		})
+	}
+}
+
+func TestResourceNodepoolRebootSchema(t *testing.T) {
+	for name, wantType := range map[string]schema.ValueType{"enable_node_reboots": schema.TypeBool, "node_reboot_strategy": schema.TypeString} {
+		s := resourceNodepool().Schema[name]
+		if s == nil {
+			t.Fatalf("%s is missing from the acloud_nodepool resource schema", name)
+		}
+		if s.Type != wantType || !s.Optional || !s.Computed || s.ForceNew || s.Default != nil {
+			t.Fatalf("%s must be an optional, computed, in-place updatable attribute without default, got %+v", name, s)
+		}
+
+		ds := dataSourceNodepool().Schema[name]
+		if ds == nil {
+			t.Fatalf("%s is missing from the acloud_nodepool data source schema", name)
+		}
+		if ds.Type != wantType || !ds.Computed || ds.Optional || ds.Required {
+			t.Fatalf("data source %s must be computed, got %+v", name, ds)
+		}
+	}
+}
+
+func TestResourceNodepoolRebootStrategyValidation(t *testing.T) {
+	for _, value := range []string{"", "kured", "INPLACE"} {
+		t.Run(fmt.Sprintf("invalid %q", value), func(t *testing.T) {
+			diags := Provider().ValidateResource("acloud_nodepool", terraform.NewResourceConfigRaw(nodepoolConfig(map[string]interface{}{"node_reboot_strategy": value})))
+			if !diags.HasError() {
+				t.Fatalf("expected %q to be rejected", value)
+			}
+			if got := fmt.Sprint(diags); !strings.Contains(got, "node_reboot_strategy") {
+				t.Fatalf("expected an error about node_reboot_strategy, got %v", got)
+			}
+		})
+	}
+
+	for _, value := range []string{"KURED", "REPLACE"} {
+		t.Run("valid "+value, func(t *testing.T) {
+			diags := Provider().ValidateResource("acloud_nodepool", terraform.NewResourceConfigRaw(nodepoolConfig(map[string]interface{}{"node_reboot_strategy": value})))
+			if diags.HasError() {
+				t.Fatalf("expected %q to be valid, got %v", value, diags)
+			}
+		})
+	}
+}
+
+func TestResourceNodepoolCreateReboots(t *testing.T) {
+	tests := []struct {
+		name       string
+		config     map[string]interface{}
+		wantEnable string
+		// wantStrategy is the expected JSON value; empty means the key must be left out.
+		wantStrategy string
+	}{
+		{name: "not configured leaves the strategy out", config: nodepoolConfig(nil), wantEnable: "false"},
+		{name: "only enabled leaves the strategy out", config: nodepoolConfig(map[string]interface{}{"enable_node_reboots": true}), wantEnable: "true"},
+		{name: "enabled with REPLACE", config: nodepoolConfig(map[string]interface{}{"enable_node_reboots": true, "node_reboot_strategy": "REPLACE"}), wantEnable: "true", wantStrategy: `"REPLACE"`},
+		{name: "disabled with KURED", config: nodepoolConfig(map[string]interface{}{"enable_node_reboots": false, "node_reboot_strategy": "KURED"}), wantEnable: "false", wantStrategy: `"KURED"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newFakeNodePoolAPI(t)
+			api.nodeRebootStrategy = acloudapi.NodePoolRebootStrategyKured // the API's default for a new node pool
+			d := schema.TestResourceDataRaw(t, resourceNodepool().Schema, tt.config)
+
+			if diags := resourceNodepoolCreate(context.Background(), d, api.meta()); diags.HasError() {
+				t.Fatalf("unexpected error: %v", diags)
+			}
+			if len(api.createBodies) != 1 {
+				t.Fatalf("expected 1 create request, got %d", len(api.createBodies))
+			}
+			assertJSONKey(t, api.createBodies[0], "enableNodeReboots", tt.wantEnable)
+			assertJSONKey(t, api.createBodies[0], "nodeRebootStrategy", tt.wantStrategy)
+			if got := d.Get("enable_node_reboots").(bool); got != api.enableNodeReboots {
+				t.Fatalf("enable_node_reboots in state after create = %t, want %t", got, api.enableNodeReboots)
+			}
+			if got := d.Get("node_reboot_strategy").(string); got != string(api.nodeRebootStrategy) {
+				t.Fatalf("node_reboot_strategy in state after create = %q, want %q", got, api.nodeRebootStrategy)
+			}
+		})
+	}
+}
+
+func TestResourceNodepoolReadReboots(t *testing.T) {
+	tests := []struct {
+		name     string
+		enabled  bool
+		strategy acloudapi.NodePoolRebootStrategy
+	}{
+		{name: "enabled with REPLACE", enabled: true, strategy: acloudapi.NodePoolRebootStrategyReplace},
+		{name: "disabled with KURED", strategy: acloudapi.NodePoolRebootStrategyKured},
+		{name: "API without the strategy", enabled: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newFakeNodePoolAPI(t)
+			api.enableNodeReboots = tt.enabled
+			api.nodeRebootStrategy = tt.strategy
+
+			d := resourceNodepool().Data(nodepoolState(t, "", 0))
+			if diags := resourceNodepoolRead(context.Background(), d, api.meta()); diags.HasError() {
+				t.Fatalf("unexpected error: %v", diags)
+			}
+			ds := schema.TestResourceDataRaw(t, dataSourceNodepool().Schema, map[string]interface{}{
+				"id":          strconv.Itoa(testNodePoolID),
+				"environment": testEnvironment,
+				"cluster":     testClusterSlug,
+			})
+			if diags := dataNodepoolRead(context.Background(), ds, api.meta()); diags.HasError() {
+				t.Fatalf("unexpected error: %v", diags)
+			}
+
+			for kind, data := range map[string]*schema.ResourceData{"resource": d, "data source": ds} {
+				if got := data.Get("enable_node_reboots").(bool); got != tt.enabled {
+					t.Fatalf("%s enable_node_reboots = %t, want %t", kind, got, tt.enabled)
+				}
+				if got := data.Get("node_reboot_strategy").(string); got != string(tt.strategy) {
+					t.Fatalf("%s node_reboot_strategy = %q, want %q", kind, got, tt.strategy)
+				}
+			}
+		})
+	}
+}
+
+func TestResourceNodepoolUpdateReboots(t *testing.T) {
+	tests := []struct {
+		name string
+		// enabled and strategy are on the API and in state.
+		enabled    bool
+		strategy   acloudapi.NodePoolRebootStrategy
+		config     map[string]interface{}
+		wantEnable string
+		// wantStrategy is the expected JSON value; empty means the key must be left out.
+		wantStrategy      string
+		wantStateStrategy string
+	}{
+		{
+			name:              "not configured keeps both",
+			enabled:           true,
+			strategy:          acloudapi.NodePoolRebootStrategyReplace,
+			config:            nodepoolConfig(map[string]interface{}{"min_size": 2, "max_size": 2}),
+			wantEnable:        "true",
+			wantStateStrategy: "REPLACE",
+		},
+		{
+			name:       "not configured keeps reboots on with an API without the strategy",
+			enabled:    true,
+			config:     nodepoolConfig(map[string]interface{}{"min_size": 2, "max_size": 2}),
+			wantEnable: "true",
+		},
+		{
+			name:              "unchanged configured strategy is left out",
+			enabled:           true,
+			strategy:          acloudapi.NodePoolRebootStrategyReplace,
+			config:            nodepoolConfig(map[string]interface{}{"enable_node_reboots": true, "node_reboot_strategy": "REPLACE", "min_size": 2, "max_size": 2}),
+			wantEnable:        "true",
+			wantStateStrategy: "REPLACE",
+		},
+		{
+			name:              "enable with another strategy",
+			strategy:          acloudapi.NodePoolRebootStrategyKured,
+			config:            nodepoolConfig(map[string]interface{}{"enable_node_reboots": true, "node_reboot_strategy": "REPLACE"}),
+			wantEnable:        "true",
+			wantStrategy:      `"REPLACE"`,
+			wantStateStrategy: "REPLACE",
+		},
+		{
+			name:              "disable keeps the strategy",
+			enabled:           true,
+			strategy:          acloudapi.NodePoolRebootStrategyReplace,
+			config:            nodepoolConfig(map[string]interface{}{"enable_node_reboots": false}),
+			wantEnable:        "false",
+			wantStateStrategy: "REPLACE",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := resourceNodepool()
+			api := newFakeNodePoolAPI(t)
+			api.enableNodeReboots = tt.enabled
+			api.nodeRebootStrategy = tt.strategy
+			meta := api.meta()
+
+			state := nodepoolState(t, "", 0)
+			state.Attributes["enable_node_reboots"] = strconv.FormatBool(tt.enabled)
+			state.Attributes["node_reboot_strategy"] = string(tt.strategy)
+			diff, err := planNodepool(t, state, tt.config, meta)
+			if err != nil {
+				t.Fatalf("unexpected plan error: %v", err)
+			}
+			if diff == nil || diff.Empty() {
+				t.Fatal("expected a diff")
+			}
+			if diff.RequiresNew() {
+				t.Fatalf("expected an in-place update, got a replacement: %v", diff)
+			}
+
+			newState, diags := r.Apply(context.Background(), state, diff, meta)
+			if diags.HasError() {
+				t.Fatalf("unexpected apply error: %v", diags)
+			}
+			if len(api.updateBodies) != 1 {
+				t.Fatalf("expected 1 update request, got %d", len(api.updateBodies))
+			}
+			assertJSONKey(t, api.updateBodies[0], "enableNodeReboots", tt.wantEnable)
+			assertJSONKey(t, api.updateBodies[0], "nodeRebootStrategy", tt.wantStrategy)
+
+			if got := newState.Attributes["enable_node_reboots"]; got != tt.wantEnable {
+				t.Fatalf("enable_node_reboots in state after update = %q, want %q", got, tt.wantEnable)
+			}
+			if got := newState.Attributes["node_reboot_strategy"]; got != tt.wantStateStrategy {
+				t.Fatalf("node_reboot_strategy in state after update = %q, want %q", got, tt.wantStateStrategy)
+			}
+		})
+	}
+}
+
+func TestResourceNodepoolRebootsNotConfiguredDiff(t *testing.T) {
+	tests := map[string]map[string]string{
+		"enabled with REPLACE":       {"enable_node_reboots": "true", "node_reboot_strategy": "REPLACE"},
+		"API without the strategy":   {"enable_node_reboots": "true", "node_reboot_strategy": ""},
+		"state without the settings": {},
+	}
+	for name, attributes := range tests {
+		t.Run(name, func(t *testing.T) {
+			state := nodepoolState(t, "", 0)
+			for attribute, value := range attributes {
+				state.Attributes[attribute] = value
+			}
+			diff, err := planNodepool(t, state, nodepoolConfig(nil), nil)
+			if err != nil {
+				t.Fatalf("unexpected plan error: %v", err)
+			}
+			if diff == nil {
+				return
+			}
+			for _, attribute := range []string{"enable_node_reboots", "node_reboot_strategy"} {
+				if attr := diff.Attributes[attribute]; attr != nil && (attr.Old != attr.New || attr.NewComputed) {
+					t.Fatalf("expected no diff for %s when it is not configured, got %#v", attribute, attr)
+				}
 			}
 		})
 	}
