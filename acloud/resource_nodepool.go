@@ -171,7 +171,7 @@ func resourceNodepool() *schema.Resource {
 				Type:         schema.TypeInt,
 				Optional:     true,
 				Computed:     true,
-				Description:  volumeSizeDescription + " Leave it out for the default size: the API stores the default size as not set, so configuring the default size itself (50 on OpenStack, 60 on vSphere) shows a diff on every plan. Can not be combined with `boot_disk_source = \"node-type-disk\"`.",
+				Description:  volumeSizeDescription + " Leave it out of a new node pool for the default size. Removing it later keeps the current size. To go back to the default size (50 on OpenStack, 60 on vSphere), set it to that size, apply, and then remove it. The API stores the default size as not set, so keeping the default size configured shows a diff on every plan. Can not be combined with `boot_disk_source = \"node-type-disk\"`.",
 				ValidateFunc: validation.IntAtLeast(1),
 			},
 			"annotations": {
@@ -255,12 +255,14 @@ const nodeRebootStrategyDescription = "How nodes that need a reboot are handled.
 	"Set that schedule with `reboot_maintenance_schedule_id` on the `acloud_cluster` resource."
 
 const bootDiskSourceDescription = "What new nodes boot from. " +
-	"`volume`: a separate volume of `volume_size` GB. " +
-	"`node-type-disk`: the disk that comes with the node type, without a separate volume; only supported on OpenStack, and the cloud provider must allow it. " +
+	"`volume`: a disk of `volume_size` GB, which is a separate volume on OpenStack and the disk of the node itself on vSphere. " +
+	"`node-type-disk`: the disk that comes with the node type, without a separate volume. " +
+	"`node-type-disk` is only supported on OpenStack, and only when the cloud provider of the cluster allows it. " +
 	"Applies only to nodes created after the change."
 
-const volumeSizeDescription = "Size in GB of the volume new nodes boot from, when `boot_disk_source` is `volume`. " +
-	"`0` means the default size of the cloud provider. Only supported on OpenStack and vSphere, and the cloud provider must allow a custom volume size. " +
+const volumeSizeDescription = "Size in GB of the disk new nodes boot from, when `boot_disk_source` is `volume`. " +
+	"This is a separate volume on OpenStack and the disk of the node itself on vSphere. " +
+	"It reads as `0` when the node pool uses the default size of the cloud provider. A custom size is only supported on OpenStack and vSphere, and only when the cloud provider of the cluster allows it. " +
 	"Applies only to nodes created after the change."
 
 const securityUpdatesOnJoinDescription = "Which OS package updates a new node installs during bring-up, before it joins the cluster. " +
