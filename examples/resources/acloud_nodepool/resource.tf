@@ -9,7 +9,10 @@ resource "acloud_nodepool" "workers" {
   max_size     = 6
 
   upgrade_strategy         = "REPLACE_MINOR_INPLACE_PATCH_WITHOUT_DRAIN"
-  security_updates_on_join = "INSTALL"
+  security_updates_on_join = "INSTALL_AND_REBOOT"
+
+  enable_node_reboots  = true
+  node_reboot_strategy = "KURED"
 
   labels = {
     "role" = "worker"

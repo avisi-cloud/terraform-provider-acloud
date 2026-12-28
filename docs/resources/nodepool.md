@@ -24,7 +24,10 @@ resource "acloud_nodepool" "workers" {
   max_size     = 6
 
   upgrade_strategy         = "REPLACE_MINOR_INPLACE_PATCH_WITHOUT_DRAIN"
-  security_updates_on_join = "INSTALL"
+  security_updates_on_join = "INSTALL_AND_REBOOT"
+
+  enable_node_reboots  = true
+  node_reboot_strategy = "KURED"
 
   labels = {
     "role" = "worker"
@@ -55,12 +58,14 @@ resource "acloud_nodepool" "workers" {
 - `availability_zone` (String) Availability Zone in which the nodes will be provisioned. Can only be set on creation.
 - `boot_disk_source` (String) What new nodes boot from. `volume`: a separate volume of `volume_size` GB. `node-type-disk`: the disk that comes with the node type, without a separate volume; the cloud provider must allow it. Only supported on OpenStack. Applies only to nodes created after the change. When not set, the cloud provider's base source is used, and removing the attribute keeps the current value.
 - `cluster_slug` (String, Deprecated) Deprecated: use `cluster` instead.
+- `enable_node_reboots` (Boolean) Reboots or replaces nodes automatically when they need a reboot, depending on `node_reboot_strategy`. With `auto_scaling`, this requires `security_updates_on_join` to be `INSTALL_AND_REBOOT` or `UPGRADE_AND_REBOOT`. A new Node Pool has this off when the attribute is not set. Removing the attribute keeps the current value.
 - `environment_slug` (String, Deprecated) Deprecated: use `environment` instead.
 - `labels` (Map of String) Labels to put on the nodes in the Node Pool
 - `max_size` (Number) Maximum amount of nodes in the Node Pool. Used when auto_scaling is set to `true`.
 - `min_size` (Number) Minimum amount of nodes in the Node Pool. Used when auto_scaling is set to `true`.
 - `node_auto_replacement` (Boolean) Auto healing for nodes within this node pool
 - `node_count` (Number) Number of nodes in the Node Pool. Used when auto_scaling is set to `false`.
+- `node_reboot_strategy` (String) How nodes that need a reboot are handled. Only has an effect when `enable_node_reboots` is `true`. `KURED` drains the node and reboots it in place. `REPLACE` adds a new node first, then drains and deletes the old one, inside the windows of the cluster's reboot maintenance schedule. `REPLACE` requires a reboot maintenance schedule on the cluster and a recent cluster version, and is not supported on bring-your-own-node clusters. The `acloud_cluster` resource has no attribute for the reboot maintenance schedule, so if the cluster has none, set it outside Terraform first. A new Node Pool uses `KURED` when the attribute is not set. Removing the attribute keeps the current value.
 - `organisation` (String) Slug of the Organisation. Can only be set on creation.
 - `organisation_slug` (String, Deprecated) Deprecated: use `organisation` instead.
 - `security_updates_on_join` (String) Which OS package updates a new node installs during bring-up, before it joins the cluster. `OFF` installs nothing and is the default. `INSTALL` installs only the security updates. `INSTALL_AND_REBOOT` does the same as `INSTALL` and then reboots the node when the updates require it. `UPGRADE` installs all pending package updates, including updates that are not security updates. `UPGRADE_AND_REBOOT` does the same as `UPGRADE` and then reboots the node when the updates require it. The setting applies only when a node first joins, not to in-place upgrades of existing nodes.

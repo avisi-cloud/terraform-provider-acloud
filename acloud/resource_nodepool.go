@@ -135,6 +135,19 @@ func resourceNodepool() *schema.Resource {
 				Description:  securityUpdatesOnJoinDescription,
 				ValidateFunc: validation.StringInSlice(securityUpdatesOnJoinValues(), false),
 			},
+			"enable_node_reboots": {
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Computed:    true,
+				Description: enableNodeRebootsDescription + " A new Node Pool has this off when the attribute is not set. Removing the attribute keeps the current value.",
+			},
+			"node_reboot_strategy": {
+				Type:         schema.TypeString,
+				Optional:     true,
+				Computed:     true,
+				Description:  nodeRebootStrategyDescription + " A new Node Pool uses `KURED` when the attribute is not set. Removing the attribute keeps the current value.",
+				ValidateFunc: validation.StringInSlice(nodeRebootStrategyValues(), false),
+			},
 			"boot_disk_source": {
 				Type:         schema.TypeString,
 				Optional:     true,
@@ -196,6 +209,15 @@ func resourceNodepool() *schema.Resource {
 	}
 }
 
+const enableNodeRebootsDescription = "Reboots or replaces nodes automatically when they need a reboot, depending on `node_reboot_strategy`. " +
+	"With `auto_scaling`, this requires `security_updates_on_join` to be `INSTALL_AND_REBOOT` or `UPGRADE_AND_REBOOT`."
+
+const nodeRebootStrategyDescription = "How nodes that need a reboot are handled. Only has an effect when `enable_node_reboots` is `true`. " +
+	"`KURED` drains the node and reboots it in place. " +
+	"`REPLACE` adds a new node first, then drains and deletes the old one, inside the windows of the cluster's reboot maintenance schedule. " +
+	"`REPLACE` requires a reboot maintenance schedule on the cluster and a recent cluster version, and is not supported on bring-your-own-node clusters. " +
+	"The `acloud_cluster` resource has no attribute for the reboot maintenance schedule, so if the cluster has none, set it outside Terraform first."
+
 const bootDiskSourceDescription = "What new nodes boot from. " +
 	"`volume`: a separate volume of `volume_size` GB. " +
 	"`node-type-disk`: the disk that comes with the node type, without a separate volume; the cloud provider must allow it. " +
@@ -217,6 +239,14 @@ func securityUpdatesOnJoinValues() []string {
 	values := make([]string, 0, len(acloudapi.AllNodePoolSecurityUpdatesOnJoin))
 	for _, securityUpdatesOnJoin := range acloudapi.AllNodePoolSecurityUpdatesOnJoin {
 		values = append(values, string(securityUpdatesOnJoin))
+	}
+	return values
+}
+
+func nodeRebootStrategyValues() []string {
+	values := make([]string, 0, len(acloudapi.AllNodePoolRebootStrategies))
+	for _, nodeRebootStrategy := range acloudapi.AllNodePoolRebootStrategies {
+		values = append(values, string(nodeRebootStrategy))
 	}
 	return values
 }
@@ -256,6 +286,11 @@ func setNodepoolBootDisk(d *schema.ResourceData, nodePool acloudapi.NodePool) {
 	d.Set("volume_size", volumeSize)
 }
 
+func setNodepoolReboots(d *schema.ResourceData, nodePool acloudapi.NodePool) {
+	d.Set("enable_node_reboots", nodePool.EnableNodeReboots)
+	d.Set("node_reboot_strategy", string(nodePool.NodeRebootStrategy))
+}
+
 func resourceNodepoolCreate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
 	provider := getProvider(m)
 	client := provider.Client
@@ -283,6 +318,14 @@ func resourceNodepoolCreate(ctx context.Context, d *schema.ResourceData, m inter
 	securityUpdatesOnJoin, err := acloudapi.ParseNodePoolSecurityUpdatesOnJoin(d.Get("security_updates_on_join").(string))
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("cannot parse securityUpdatesOnJoin: %w", err))
+	}
+
+	var nodeRebootStrategy acloudapi.NodePoolRebootStrategy
+	if value := d.Get("node_reboot_strategy").(string); value != "" {
+		nodeRebootStrategy, err = acloudapi.ParseNodePoolRebootStrategy(value)
+		if err != nil {
+			return diag.FromErr(fmt.Errorf("cannot parse nodeRebootStrategy: %w", err))
+		}
 	}
 
 	// Not configured is "" or 0 (the validation refuses both as values), and then left out: the API picks the defaults.
@@ -313,6 +356,8 @@ func resourceNodepoolCreate(ctx context.Context, d *schema.ResourceData, m inter
 		NodeAutoReplacement:   d.Get("node_auto_replacement").(bool),
 		UpgradeStrategy:       upgradeStrategy,
 		SecurityUpdatesOnJoin: securityUpdatesOnJoin,
+		EnableNodeReboots:     d.Get("enable_node_reboots").(bool),
+		NodeRebootStrategy:    nodeRebootStrategy,
 		BootDiskSource:        bootDiskSource,
 		VolumeSize:            volumeSize,
 	}
@@ -325,6 +370,7 @@ func resourceNodepoolCreate(ctx context.Context, d *schema.ResourceData, m inter
 
 	if nodePool != nil {
 		d.SetId(strconv.Itoa(nodePool.ID))
+		setNodepoolReboots(d, *nodePool)
 		setNodepoolBootDisk(d, *nodePool)
 		return nil
 	}
@@ -425,6 +471,7 @@ func resourceNodepoolRead(ctx context.Context, d *schema.ResourceData, m interfa
 	d.Set("labels", labels)
 	d.Set("taints", nodePool.Taints)
 	d.Set("security_updates_on_join", string(nodePool.SecurityUpdatesOnJoin))
+	setNodepoolReboots(d, nodePool)
 	setNodepoolBootDisk(d, nodePool)
 	return nil
 }
@@ -445,6 +492,15 @@ func resourceNodepoolUpdate(ctx context.Context, d *schema.ResourceData, m inter
 		return diag.FromErr(fmt.Errorf("cannot parse securityUpdatesOnJoin: %w", err))
 	}
 
+	// Only send a changed strategy; left out, the API keeps the stored value.
+	var nodeRebootStrategy acloudapi.NodePoolRebootStrategy
+	if value := d.Get("node_reboot_strategy").(string); d.HasChange("node_reboot_strategy") && value != "" {
+		nodeRebootStrategy, err = acloudapi.ParseNodePoolRebootStrategy(value)
+		if err != nil {
+			return diag.FromErr(fmt.Errorf("cannot parse nodeRebootStrategy: %w", err))
+		}
+	}
+
 	// Only send a changed boot disk setting; left out, the API keeps the stored value. A size that is "known after apply" reads as 0.
 	var bootDiskSource acloudapi.NodePoolBootDiskSource
 	if value := d.Get("boot_disk_source").(string); d.HasChange("boot_disk_source") && value != "" {
@@ -458,6 +514,8 @@ func resourceNodepoolUpdate(ctx context.Context, d *schema.ResourceData, m inter
 		volumeSize = &size
 	}
 
+	// EnableNodeReboots is always sent, because the API turns node reboots off when it is left out. When it is not
+	// configured, this is the current value from the state.
 	updateNodepool := acloudapi.CreateNodePool{
 		NodeSize:              d.Get("node_size").(string),
 		MinSize:               d.Get("min_size").(int),
@@ -466,6 +524,8 @@ func resourceNodepoolUpdate(ctx context.Context, d *schema.ResourceData, m inter
 		Labels:                castInterfaceMap(d.Get("labels").(map[string]interface{})),
 		Taints:                castNodeTaints(d.Get("taints").([]interface{})),
 		SecurityUpdatesOnJoin: securityUpdatesOnJoin,
+		EnableNodeReboots:     d.Get("enable_node_reboots").(bool),
+		NodeRebootStrategy:    nodeRebootStrategy,
 		BootDiskSource:        bootDiskSource,
 		VolumeSize:            volumeSize,
 	}
@@ -484,6 +544,7 @@ func resourceNodepoolUpdate(ctx context.Context, d *schema.ResourceData, m inter
 		d.Set("annotations", nodePool.Annotations)
 		d.Set("labels", nodePool.Labels)
 		d.Set("security_updates_on_join", string(nodePool.SecurityUpdatesOnJoin))
+		setNodepoolReboots(d, *nodePool)
 		setNodepoolBootDisk(d, *nodePool)
 		return nil
 	}
