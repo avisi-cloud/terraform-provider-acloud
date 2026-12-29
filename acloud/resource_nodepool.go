@@ -3,10 +3,12 @@ package acloud
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/customdiff"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 	"golang.org/x/exp/slices"
@@ -21,7 +23,10 @@ func resourceNodepool() *schema.Resource {
 		ReadContext:   resourceNodepoolRead,
 		UpdateContext: resourceNodepoolUpdate,
 		DeleteContext: resourceNodepoolDelete,
-		CustomizeDiff: customizeNodepoolBootDiskDiff,
+		CustomizeDiff: customdiff.All(
+			customdiff.ValidateChange("name", validateNodepoolNameChange),
+			customizeNodepoolBootDiskDiff,
+		),
 		Schema: map[string]*schema.Schema{
 			"id": {
 				Type:     schema.TypeString,
@@ -72,10 +77,11 @@ func resourceNodepool() *schema.Resource {
 				Default:     nil,
 			},
 			"name": {
-				Type:        schema.TypeString,
-				Required:    true,
-				ForceNew:    true,
-				Description: "Name of the Node Pool. Can only be set on creation.",
+				Type:         schema.TypeString,
+				Required:     true,
+				ForceNew:     true,
+				Description:  "Name of the Node Pool. Can only be set on creation.",
+				ValidateFunc: validation.StringIsNotEmpty,
 			},
 			"availability_zone": {
 				Type:        schema.TypeString,
@@ -125,7 +131,7 @@ func resourceNodepool() *schema.Resource {
 				Type:        schema.TypeString,
 				Optional:    true,
 				Computed:    true,
-				Description: "Specify the upgrade strategy for nodes in this pool",
+				Description: "Specify the upgrade strategy for nodes in this pool. When not set, a new Node Pool uses the default of the API, and removing the attribute keeps the current value.",
 				ValidateFunc: validation.StringInSlice([]string{
 					string(acloudapi.NodePoolUpgradeStrategyReplace),
 					string(acloudapi.NodePoolUpgradeStrategyInPlace),
@@ -165,7 +171,7 @@ func resourceNodepool() *schema.Resource {
 				Type:         schema.TypeInt,
 				Optional:     true,
 				Computed:     true,
-				Description:  volumeSizeDescription + " Leave it out for the default size: the API stores the default size as not set, so configuring the default size itself (50) shows a diff on every plan. Can not be combined with `boot_disk_source = \"node-type-disk\"`.",
+				Description:  volumeSizeDescription + " Leave it out for the default size: the API stores the default size as not set, so configuring the default size itself (50 on OpenStack, 60 on vSphere) shows a diff on every plan. Can not be combined with `boot_disk_source = \"node-type-disk\"`.",
 				ValidateFunc: validation.IntAtLeast(1),
 			},
 			"annotations": {
@@ -250,11 +256,11 @@ const nodeRebootStrategyDescription = "How nodes that need a reboot are handled.
 
 const bootDiskSourceDescription = "What new nodes boot from. " +
 	"`volume`: a separate volume of `volume_size` GB. " +
-	"`node-type-disk`: the disk that comes with the node type, without a separate volume; the cloud provider must allow it. " +
-	"Only supported on OpenStack. Applies only to nodes created after the change."
+	"`node-type-disk`: the disk that comes with the node type, without a separate volume; only supported on OpenStack, and the cloud provider must allow it. " +
+	"Applies only to nodes created after the change."
 
 const volumeSizeDescription = "Size in GB of the volume new nodes boot from, when `boot_disk_source` is `volume`. " +
-	"`0` means the default size of the cloud provider. The cloud provider must allow a custom volume size. " +
+	"`0` means the default size of the cloud provider. Only supported on OpenStack and vSphere, and the cloud provider must allow a custom volume size. " +
 	"Applies only to nodes created after the change."
 
 const securityUpdatesOnJoinDescription = "Which OS package updates a new node installs during bring-up, before it joins the cluster. " +
@@ -287,6 +293,18 @@ func bootDiskSourceValues() []string {
 		values = append(values, string(bootDiskSource))
 	}
 	return values
+}
+
+var nodepoolNamePattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,23}[A-Za-z0-9])?$`)
+
+// validateNodepoolNameChange refuses an invalid name before a rename deletes the node pool. Existing node pools can have
+// a name that the API no longer accepts, so an unchanged name is not checked. An unknown name is empty here.
+func validateNodepoolNameChange(_ context.Context, oldName, newName, _ interface{}) error {
+	name := newName.(string)
+	if name == "" || name == oldName.(string) || nodepoolNamePattern.MatchString(name) {
+		return nil
+	}
+	return fmt.Errorf("invalid node pool name %q: use at most 25 letters, digits and hyphens, starting and ending with a letter or digit", name)
 }
 
 // customizeNodepoolBootDiskDiff refuses a volume size with the node type disk, because the API would silently drop it.
@@ -329,9 +347,8 @@ func setNodepoolSize(d *schema.ResourceData, nodePool acloudapi.NodePool) {
 	d.Set("auto_scaling", nodePool.AutoScaling)
 	d.Set("min_size", nodePool.MinSize)
 	d.Set("max_size", nodePool.MaxSize)
-	if !nodePool.AutoScaling {
-		d.Set("node_count", nodePool.MinSize)
-	}
+	// Also with auto scaling, so that turning it off shows the change of the size.
+	d.Set("node_count", nodePool.MinSize)
 }
 
 func setNodepoolReboots(d *schema.ResourceData, nodePool acloudapi.NodePool) {
@@ -350,9 +367,12 @@ func resourceNodepoolCreate(ctx context.Context, d *schema.ResourceData, m inter
 
 	minSize, maxSize := nodepoolSize(d)
 
-	upgradeStrategy, err := acloudapi.ParseNodePoolUpgradeStrategy(d.Get("upgrade_strategy").(string))
-	if err != nil {
-		return diag.FromErr(fmt.Errorf("cannot parse upgradeStrategy: %w", err))
+	var upgradeStrategy acloudapi.NodePoolUpgradeStrategy
+	if value := d.Get("upgrade_strategy").(string); value != "" {
+		upgradeStrategy, err = acloudapi.ParseNodePoolUpgradeStrategy(value)
+		if err != nil {
+			return diag.FromErr(fmt.Errorf("cannot parse upgradeStrategy: %w", err))
+		}
 	}
 
 	securityUpdatesOnJoin, err := acloudapi.ParseNodePoolSecurityUpdatesOnJoin(d.Get("security_updates_on_join").(string))
@@ -410,6 +430,7 @@ func resourceNodepoolCreate(ctx context.Context, d *schema.ResourceData, m inter
 
 	if nodePool != nil {
 		d.SetId(strconv.Itoa(nodePool.ID))
+		d.Set("upgrade_strategy", string(nodePool.UpgradeStrategy))
 		setNodepoolReboots(d, *nodePool)
 		setNodepoolBootDisk(d, *nodePool)
 		return nil
@@ -609,6 +630,7 @@ func resourceNodepoolUpdate(ctx context.Context, d *schema.ResourceData, m inter
 		d.Set("upgrade_strategy", string(nodePool.UpgradeStrategy))
 		d.Set("annotations", nodePool.Annotations)
 		d.Set("labels", nodePool.Labels)
+		d.Set("taints", flattenNodeTaints(nodePool.Taints))
 		d.Set("security_updates_on_join", string(nodePool.SecurityUpdatesOnJoin))
 		setNodepoolReboots(d, *nodePool)
 		setNodepoolBootDisk(d, *nodePool)
