@@ -42,8 +42,8 @@ data "acloud_nodepool_join_config" "byon" {
 ### Read-Only
 
 - `id` (Number) The ID of this resource.
-- `install_script` (String) Install bash script for joining a node (base64).
-- `join_command` (String) Command that joins the node to the cluster.
+- `install_script` (String, Sensitive) Install bash script for joining a node (base64).
+- `join_command` (String, Sensitive) Command that joins the node to the cluster.
 - `kubelet_config` (String) Kubelet configuration for the node (base64).
 - `upgrade_script` (String) Install bash script for upgrading a node (base64)
-- `user_data` (String) Cloud Init user-data (base64)
+- `user_data` (String, Sensitive) Cloud Init user-data (base64)
