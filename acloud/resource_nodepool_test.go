@@ -949,7 +949,6 @@ func TestResourceNodepoolRebootsNotConfiguredDiff(t *testing.T) {
 	}
 }
 
-// readNodepoolState reads the node pool from the API into a state that was written with config.
 func readNodepoolState(t *testing.T, api *fakeNodePoolAPI, config map[string]interface{}) *terraform.InstanceState {
 	t.Helper()
 	d := schema.TestResourceDataRaw(t, resourceNodepool().Schema, config)
@@ -1148,7 +1147,7 @@ func TestResourceNodepoolImport(t *testing.T) {
 		})
 	}
 
-	for _, id := range []string{"7", "cluster/7", "environment//7", "a/b/c/d/7"} {
+	for _, id := range []string{"7", "cluster/7", "environment//7", "/environment/cluster/7", "environment/cluster/workers", "a/b/c/d/7"} {
 		t.Run("invalid "+id, func(t *testing.T) {
 			d := resourceNodepool().Data(&terraform.InstanceState{ID: id})
 			if _, err := resourceNodepool().Importer.StateContext(context.Background(), d, nil); err == nil {

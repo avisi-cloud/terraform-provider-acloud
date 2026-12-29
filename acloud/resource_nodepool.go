@@ -225,12 +225,13 @@ func suppressWithoutAutoScaling(_, _, _ string, d *schema.ResourceData) bool {
 
 func importNodepool(_ context.Context, d *schema.ResourceData, _ interface{}) ([]*schema.ResourceData, error) {
 	parts := strings.Split(d.Id(), "/")
+	_, err := strconv.Atoi(parts[len(parts)-1])
+	if err != nil || len(parts) < 3 || len(parts) > 4 || slices.Contains(parts, "") {
+		return nil, fmt.Errorf("invalid import ID %q: use [organisation/]environment/cluster/node-pool-id, with the numeric ID of the node pool", d.Id())
+	}
 	if len(parts) == 4 {
 		d.Set("organisation", parts[0])
 		parts = parts[1:]
-	}
-	if len(parts) != 3 || slices.Contains(parts, "") {
-		return nil, fmt.Errorf("invalid import ID %q: use [organisation/]environment/cluster/node-pool-id", d.Id())
 	}
 	d.Set("environment", parts[0])
 	d.Set("cluster", parts[1])
@@ -315,7 +316,7 @@ func setNodepoolBootDisk(d *schema.ResourceData, nodePool acloudapi.NodePool) {
 	d.Set("volume_size", volumeSize)
 }
 
-// nodepoolSize returns the minimum and maximum size to send. Without auto scaling, both are the node count.
+// Without auto scaling, the API requires the minimum and maximum size to be equal.
 func nodepoolSize(d *schema.ResourceData) (int, int) {
 	if !d.Get("auto_scaling").(bool) {
 		nodeCount := d.Get("node_count").(int)
