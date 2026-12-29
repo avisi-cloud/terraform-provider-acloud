@@ -46,6 +46,7 @@ This datasource only works for Bring Your Own Node clusters.
 			"user_data": {
 				Type:        schema.TypeString,
 				Computed:    true,
+				Sensitive:   true,
 				Description: "Cloud Init user-data (base64)",
 			},
 			"kubelet_config": {
@@ -57,10 +58,12 @@ This datasource only works for Bring Your Own Node clusters.
 				Type:        schema.TypeString,
 				Description: "Command that joins the node to the cluster.",
 				Computed:    true,
+				Sensitive:   true,
 			},
 			"install_script": {
 				Type:        schema.TypeString,
 				Computed:    true,
+				Sensitive:   true,
 				Description: "Install bash script for joining a node (base64).",
 			},
 			"upgrade_script": {
