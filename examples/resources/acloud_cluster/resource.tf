@@ -18,6 +18,7 @@ resource "acloud_cluster" "orders" {
 
   enable_multi_availability_zones = true
   node_port_access                = "allowlist"
+  reboot_maintenance_schedule_id  = acloud_maintenance_schedule.weekend.id
 
   addons {
     name    = "logging"
