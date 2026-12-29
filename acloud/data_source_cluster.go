@@ -108,6 +108,11 @@ func dataSourceCluster() *schema.Resource {
 				Computed:    true,
 				Description: "UUID Identity of the maintenance schedule for the cluster",
 			},
+			"reboot_maintenance_schedule_id": {
+				Type:        schema.TypeString,
+				Computed:    true,
+				Description: rebootMaintenanceScheduleDescription,
+			},
 			"addons": {
 				Type:        schema.TypeSet,
 				Computed:    true,
@@ -174,6 +179,7 @@ func dataClusterRead(ctx context.Context, d *schema.ResourceData, m interface{})
 	} else {
 		d.Set("maintenance_schedule_id", "")
 	}
+	setClusterRebootMaintenanceSchedule(d, *cluster)
 	flattenedAddons := flattenClusterAddons(cluster.Addons)
 	d.Set("addons", flattenedAddons)
 

@@ -33,6 +33,7 @@ resource "acloud_cluster" "orders" {
 
   enable_multi_availability_zones = true
   node_port_access                = "allowlist"
+  reboot_maintenance_schedule_id  = acloud_maintenance_schedule.weekend.id
 
   addons {
     name    = "logging"
@@ -70,6 +71,7 @@ resource "acloud_cluster" "orders" {
 - `organisation` (String) Slug of the Organisation of the Cluster. Can only be set on cluster creation.
 - `organisation_slug` (String, Deprecated) Deprecated: use `organisation` instead.
 - `pod_security_standards_profile` (String) Pod Security Standards used by default within the cluster
+- `reboot_maintenance_schedule_id` (String) ID of the maintenance schedule that sets when nodes may be rebooted or replaced. All windows of the schedule must have the same start time and duration, and must end on the day they start. A new cluster uses the default reboot schedule of the organisation when the attribute is not set. Removing the attribute keeps the current schedule.
 - `stopped` (Boolean, Deprecated) Stops the Cluster if set to true. False by default
 - `type` (String) Type of the cluster: `production`, `staging`, `test`, `development`, `demo` or `other`. Changing the type of the environment, or moving the cluster to another environment, does not change the type of the cluster. When not set on creation, the cluster gets the type of its environment. Removing the attribute keeps the current type.
 - `update_channel` (String) Avisi Cloud Kubernetes Update Channel that the Cluster follows

@@ -45,6 +45,7 @@ data "acloud_cluster" "orders" {
 - `name` (String) The internal Terraform identifier.
 - `node_port_access` (String) Where the NodePort range of the cluster nodes can be reached from. `internal`: only from the internal network of the cluster. `allowlist`: from the internal network and the IP addresses in the `ipWhitelist` of the cluster. With an empty `ipWhitelist`, only the internal network is allowed; this differs from API server access, where an empty `ipWhitelist` allows everyone. `public`: from anywhere. Applies to clusters whose nodes have public IP addresses.
 - `pod_security_standards_profile` (String) Pod Security Standards used by default within the cluster
+- `reboot_maintenance_schedule_id` (String) ID of the maintenance schedule that sets when nodes may be rebooted or replaced. All windows of the schedule must have the same start time and duration, and must end on the day they start.
 - `region` (String) Region of the Cloud Provider to deploy the cluster in
 - `status` (String) Avisi AME Cluster status
 - `type` (String) Type of the cluster: `production`, `staging`, `test`, `development`, `demo` or `other`. Changing the type of the environment, or moving the cluster to another environment, does not change the type of the cluster.

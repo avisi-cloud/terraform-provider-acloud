@@ -214,6 +214,13 @@ func resourceCluster() *schema.Resource {
 				Optional:    true,
 				Description: "ID of the maintenance schedule to apply to the cluster",
 			},
+			"reboot_maintenance_schedule_id": {
+				Type:         schema.TypeString,
+				Optional:     true,
+				Computed:     true,
+				Description:  rebootMaintenanceScheduleDescription + " A new cluster uses the default reboot schedule of the organisation when the attribute is not set. Removing the attribute keeps the current schedule.",
+				ValidateFunc: validation.IsUUID,
+			},
 		},
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
@@ -258,6 +265,17 @@ func customizeClusterAddonsDiff(ctx context.Context, d *schema.ResourceDiff, m i
 	return d.SetNew("addons", flattenClusterAddons(merged))
 }
 
+const rebootMaintenanceScheduleDescription = "ID of the maintenance schedule that sets when nodes may be rebooted or replaced. " +
+	"All windows of the schedule must have the same start time and duration, and must end on the day they start."
+
+func setClusterRebootMaintenanceSchedule(d *schema.ResourceData, cluster acloudapi.Cluster) {
+	identity := ""
+	if cluster.RebootMaintenanceSchedule != nil {
+		identity = cluster.RebootMaintenanceSchedule.Identity
+	}
+	d.Set("reboot_maintenance_schedule_id", identity)
+}
+
 func resourceClusterCreate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
 	provider := getProvider(m)
 	client := provider.Client
@@ -297,6 +315,8 @@ func resourceClusterCreate(ctx context.Context, d *schema.ResourceData, m interf
 		NodePools:                    []acloudapi.NodePools{},
 		MaintenanceScheduleIdentity:  d.Get("maintenance_schedule_id").(string),
 		UpdateChannel:                d.Get("update_channel").(string),
+
+		RebootMaintenanceScheduleIdentity: d.Get("reboot_maintenance_schedule_id").(string),
 	}
 
 	addons := defaultClusterAddons()
@@ -321,6 +341,7 @@ func resourceClusterCreate(ctx context.Context, d *schema.ResourceData, m interf
 		d.Set("cloud_provider", cluster.CloudProvider)
 		d.Set("node_port_access", string(cluster.NodePortAccess))
 		d.Set("type", string(cluster.Type))
+		setClusterRebootMaintenanceSchedule(d, *cluster)
 		err := WaitUntilClusterHasStatus(ctx, d, m, org, *cluster, string(ClusterStateRunning))
 		if err != nil {
 			return diag.FromErr(fmt.Errorf("error while waiting for cluster: %w", err))
@@ -412,6 +433,7 @@ func resourceClusterRead(ctx context.Context, d *schema.ResourceData, m interfac
 	} else {
 		d.Set("maintenance_schedule_id", "")
 	}
+	setClusterRebootMaintenanceSchedule(d, *cluster)
 	setClusterAddonsState(d, cluster.Addons)
 
 	return nil
@@ -505,6 +527,11 @@ func resourceClusterUpdate(ctx context.Context, d *schema.ResourceData, m interf
 			return diag.FromErr(fmt.Errorf("cannot parse type: %w", err))
 		}
 		updateCluster.Type = &clusterType
+	}
+
+	if d.HasChange("reboot_maintenance_schedule_id") {
+		_, newVal := d.GetChange("reboot_maintenance_schedule_id")
+		updateCluster.RebootMaintenanceScheduleIdentity = ToPtr(newVal.(string))
 	}
 
 	if d.HasChange("addons") || d.HasChange("addon") {

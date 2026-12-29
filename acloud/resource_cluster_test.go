@@ -38,6 +38,9 @@ type fakeClusterAPI struct {
 	// clusterType is the type of the cluster; empty means the API does not return a type, like an older API.
 	clusterType     acloudapi.ClusterType
 	environmentType acloudapi.ClusterType
+
+	// rebootSchedule is the identity of the reboot maintenance schedule; empty means the cluster has none.
+	rebootSchedule string
 }
 
 func newFakeClusterAPI(t *testing.T) *fakeClusterAPI {
@@ -56,6 +59,7 @@ func newFakeClusterAPI(t *testing.T) *fakeClusterAPI {
 		if raw, ok := body["type"]; ok {
 			api.clusterType = api.decodeClusterType(raw)
 		}
+		api.applyRebootSchedule(body)
 		api.mu.Unlock()
 		api.writeCluster(w)
 	})
@@ -72,6 +76,7 @@ func newFakeClusterAPI(t *testing.T) *fakeClusterAPI {
 		if raw, ok := body["type"]; ok {
 			api.clusterType = api.decodeClusterType(raw)
 		}
+		api.applyRebootSchedule(body)
 		api.mu.Unlock()
 		api.writeCluster(w)
 	})
@@ -135,6 +140,16 @@ func (api *fakeClusterAPI) decodeClusterType(raw json.RawMessage) acloudapi.Clus
 	return clusterType
 }
 
+func (api *fakeClusterAPI) applyRebootSchedule(body map[string]json.RawMessage) {
+	raw, ok := body["rebootMaintenanceScheduleIdentity"]
+	if !ok {
+		return
+	}
+	if err := json.Unmarshal(raw, &api.rebootSchedule); err != nil {
+		api.t.Errorf("rebootMaintenanceScheduleIdentity in request body is not a string: %s", raw)
+	}
+}
+
 func (api *fakeClusterAPI) writeCluster(w http.ResponseWriter) {
 	api.mu.Lock()
 	cluster := acloudapi.Cluster{
@@ -151,6 +166,9 @@ func (api *fakeClusterAPI) writeCluster(w http.ResponseWriter) {
 		Type:                         api.clusterType,
 		Status:                       string(ClusterStateRunning),
 		CloudAccount:                 &acloudapi.CloudAccountReference{Identity: "account-1"},
+	}
+	if api.rebootSchedule != "" {
+		cluster.RebootMaintenanceSchedule = &acloudapi.MaintenanceSchedule{Identity: api.rebootSchedule}
 	}
 	api.mu.Unlock()
 	raw, err := json.Marshal(cluster)
@@ -704,6 +722,164 @@ func TestResourceClusterTypeNotConfiguredDiff(t *testing.T) {
 			}
 			if diff != nil && diff.Attributes["type"] != nil {
 				t.Fatalf("expected no diff for type when it is not configured, got %#v", diff.Attributes["type"])
+			}
+		})
+	}
+}
+
+const (
+	testRebootSchedule      = "3f2b8c1e-6a4d-4e7f-9b2a-1c5d8e9f0a12"
+	testOtherRebootSchedule = "8d1f0c5a-2b3e-4f6a-8c7d-9e0b1a2c3d4e"
+)
+
+func TestResourceClusterRebootMaintenanceScheduleValidation(t *testing.T) {
+	for _, value := range []string{"", "weekend"} {
+		t.Run("invalid "+value, func(t *testing.T) {
+			diags := Provider().ValidateResource("acloud_cluster", terraform.NewResourceConfigRaw(clusterConfig(map[string]interface{}{
+				"reboot_maintenance_schedule_id": value,
+			})))
+			if !diags.HasError() {
+				t.Fatalf("expected reboot_maintenance_schedule_id %q to be rejected", value)
+			}
+		})
+	}
+}
+
+func TestResourceClusterCreateRebootMaintenanceSchedule(t *testing.T) {
+	tests := []struct {
+		name            string
+		defaultSchedule string
+		config          map[string]interface{}
+		// want is the expected JSON value; empty means the key must be left out.
+		want      string
+		wantState string
+	}{
+		{name: "not configured", config: clusterConfig(nil)},
+		{name: "not configured with a default of the organisation", defaultSchedule: testOtherRebootSchedule, config: clusterConfig(nil), wantState: testOtherRebootSchedule},
+		{
+			name:            "configured",
+			defaultSchedule: testOtherRebootSchedule,
+			config:          clusterConfig(map[string]interface{}{"reboot_maintenance_schedule_id": testRebootSchedule}),
+			want:            `"` + testRebootSchedule + `"`,
+			wantState:       testRebootSchedule,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newFakeClusterAPI(t)
+			api.rebootSchedule = tt.defaultSchedule
+			d := schema.TestResourceDataRaw(t, resourceCluster().Schema, tt.config)
+			if diags := resourceClusterCreate(context.Background(), d, api.meta()); diags.HasError() {
+				t.Fatalf("unexpected error: %v", diags)
+			}
+			if len(api.createBodies) != 1 {
+				t.Fatalf("expected 1 create request, got %d", len(api.createBodies))
+			}
+			assertJSONKey(t, api.createBodies[0], "rebootMaintenanceScheduleIdentity", tt.want)
+			if got := d.Get("reboot_maintenance_schedule_id").(string); got != tt.wantState {
+				t.Fatalf("reboot_maintenance_schedule_id in state = %q, want %q", got, tt.wantState)
+			}
+		})
+	}
+}
+
+func TestResourceClusterReadRebootMaintenanceSchedule(t *testing.T) {
+	for name, value := range map[string]string{"with a schedule": testRebootSchedule, "without a schedule": ""} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeClusterAPI(t)
+			api.rebootSchedule = value
+			d := resourceCluster().Data(clusterState(t, ""))
+			if diags := resourceClusterRead(context.Background(), d, api.meta()); diags.HasError() {
+				t.Fatalf("unexpected error: %v", diags)
+			}
+			ds := schema.TestResourceDataRaw(t, dataSourceCluster().Schema, map[string]interface{}{
+				"environment": testEnvironment,
+				"slug":        testClusterSlug,
+			})
+			if diags := dataClusterRead(context.Background(), ds, api.meta()); diags.HasError() {
+				t.Fatalf("unexpected error: %v", diags)
+			}
+			for kind, data := range map[string]*schema.ResourceData{"resource": d, "data source": ds} {
+				if got := data.Get("reboot_maintenance_schedule_id").(string); got != value {
+					t.Fatalf("%s reboot_maintenance_schedule_id = %q, want %q", kind, got, value)
+				}
+			}
+		})
+	}
+}
+
+func TestResourceClusterUpdateRebootMaintenanceSchedule(t *testing.T) {
+	tests := []struct {
+		name    string
+		current string
+		config  map[string]interface{}
+		// want is the expected JSON value; empty means the key must be left out.
+		want      string
+		wantState string
+	}{
+		{
+			name:      "first schedule is sent",
+			config:    clusterConfig(map[string]interface{}{"reboot_maintenance_schedule_id": testRebootSchedule}),
+			want:      `"` + testRebootSchedule + `"`,
+			wantState: testRebootSchedule,
+		},
+		{
+			name:      "changed schedule is sent",
+			current:   testOtherRebootSchedule,
+			config:    clusterConfig(map[string]interface{}{"reboot_maintenance_schedule_id": testRebootSchedule}),
+			want:      `"` + testRebootSchedule + `"`,
+			wantState: testRebootSchedule,
+		},
+		{
+			name:      "not configured keeps the schedule",
+			current:   testRebootSchedule,
+			config:    clusterConfig(map[string]interface{}{"description": "changed"}),
+			wantState: testRebootSchedule,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			r := resourceCluster()
+			api := newFakeClusterAPI(t)
+			api.rebootSchedule = tt.current
+			meta := api.meta()
+
+			state := clusterState(t, acloudapi.NodePortAccessInternal)
+			state.Attributes["reboot_maintenance_schedule_id"] = tt.current
+			diff, err := r.Diff(ctx, state, terraform.NewResourceConfigRaw(tt.config), meta)
+			if err != nil {
+				t.Fatalf("unexpected diff error: %v", err)
+			}
+			if diff == nil || diff.Empty() || diff.RequiresNew() {
+				t.Fatalf("expected an in-place update, got %v", diff)
+			}
+			newState, diags := r.Apply(ctx, state, diff, meta)
+			if diags.HasError() {
+				t.Fatalf("unexpected apply error: %v", diags)
+			}
+			if len(api.updateBodies) != 1 {
+				t.Fatalf("expected 1 update request, got %d", len(api.updateBodies))
+			}
+			assertJSONKey(t, api.updateBodies[0], "rebootMaintenanceScheduleIdentity", tt.want)
+			if got := newState.Attributes["reboot_maintenance_schedule_id"]; got != tt.wantState {
+				t.Fatalf("reboot_maintenance_schedule_id in state after update = %q, want %q", got, tt.wantState)
+			}
+		})
+	}
+}
+
+func TestResourceClusterRebootMaintenanceScheduleNotConfiguredDiff(t *testing.T) {
+	for name, value := range map[string]string{"with a schedule": testRebootSchedule, "without a schedule": ""} {
+		t.Run(name, func(t *testing.T) {
+			state := clusterState(t, acloudapi.NodePortAccessInternal)
+			state.Attributes["reboot_maintenance_schedule_id"] = value
+			diff, err := resourceCluster().Diff(context.Background(), state, terraform.NewResourceConfigRaw(clusterConfig(nil)), nil)
+			if err != nil {
+				t.Fatalf("unexpected diff error: %v", err)
+			}
+			if diff != nil && diff.Attributes["reboot_maintenance_schedule_id"] != nil {
+				t.Fatalf("expected no diff, got %#v", diff.Attributes["reboot_maintenance_schedule_id"])
 			}
 		})
 	}

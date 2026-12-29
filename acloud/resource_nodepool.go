@@ -245,7 +245,7 @@ const nodeRebootStrategyDescription = "How nodes that need a reboot are handled.
 	"`KURED` drains the node and reboots it in place. " +
 	"`REPLACE` adds a new node first, then drains and deletes the old one, inside the windows of the cluster's reboot maintenance schedule. " +
 	"`REPLACE` requires a reboot maintenance schedule on the cluster and a recent cluster version, and is not supported on bring-your-own-node clusters. " +
-	"The `acloud_cluster` resource has no attribute for the reboot maintenance schedule, so if the cluster has none, set it outside Terraform first."
+	"Set that schedule with `reboot_maintenance_schedule_id` on the `acloud_cluster` resource."
 
 const bootDiskSourceDescription = "What new nodes boot from. " +
 	"`volume`: a separate volume of `volume_size` GB. " +
