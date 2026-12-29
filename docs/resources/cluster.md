@@ -57,7 +57,7 @@ resource "acloud_cluster" "orders" {
 
 - `addons` (Block Set) Add-ons to configure for the cluster (see [below for nested schema](#nestedblock--addons))
 - `cluster_state_wait_seconds` (Number) Time-out for waiting until the cluster reaches the desired state
-- `cni` (String) CNI plugin for Kubernetes
+- `cni` (String) CNI plugin for Kubernetes: `cilium`, `calico` or `custom`. A new cluster uses `cilium` when the attribute is not set. Can only be set on cluster creation.
 - `delete_protection` (Boolean) Is delete protection enabled on the cluster
 - `description` (String) Description of the Cluster
 - `enable_auto_upgrade` (Boolean) Enable auto-upgrade for the cluster
@@ -66,7 +66,7 @@ resource "acloud_cluster" "orders" {
 - `enable_network_encryption` (Boolean) Enable Network Encryption at the node level (if supported by the CNI).
 - `enable_private_cluster` (Boolean) Enable NAT gateway for the cluster. Can only be set on cluster creation.
 - `environment_slug` (String, Deprecated) Deprecated: use `environment` instead.
-- `maintenance_schedule_id` (String) ID of the maintenance schedule to apply to the cluster
+- `maintenance_schedule_id` (String) ID of the maintenance schedule to apply to the cluster. A new cluster uses the default schedule of the organisation when the attribute is not set. Removing the attribute keeps the current schedule.
 - `node_port_access` (String) Where the NodePort range of the cluster nodes can be reached from. `internal`: only from the internal network of the cluster. `allowlist`: from the internal network and the IP addresses in the `ipWhitelist` of the cluster. With an empty `ipWhitelist`, only the internal network is allowed; this differs from API server access, where an empty `ipWhitelist` allows everyone. `public`: from anywhere. Applies to clusters whose nodes have public IP addresses. Defaults to `internal`.
 - `organisation` (String) Slug of the Organisation of the Cluster. Can only be set on cluster creation.
 - `organisation_slug` (String, Deprecated) Deprecated: use `organisation` instead.

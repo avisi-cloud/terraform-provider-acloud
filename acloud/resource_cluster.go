@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
@@ -79,7 +80,12 @@ func resourceCluster() *schema.Resource {
 			"cni": {
 				Type:        schema.TypeString,
 				Optional:    true,
-				Description: "CNI plugin for Kubernetes",
+				Computed:    true,
+				Description: "CNI plugin for Kubernetes: `cilium`, `calico` or `custom`. A new cluster uses `cilium` when the attribute is not set. Can only be set on cluster creation.",
+				// The API returns the value in uppercase.
+				DiffSuppressFunc: func(_, oldValue, newValue string, _ *schema.ResourceData) bool {
+					return strings.EqualFold(oldValue, newValue)
+				},
 			},
 			"type": {
 				Type:         schema.TypeString,
@@ -212,7 +218,8 @@ func resourceCluster() *schema.Resource {
 			"maintenance_schedule_id": {
 				Type:        schema.TypeString,
 				Optional:    true,
-				Description: "ID of the maintenance schedule to apply to the cluster",
+				Computed:    true,
+				Description: "ID of the maintenance schedule to apply to the cluster. A new cluster uses the default schedule of the organisation when the attribute is not set. Removing the attribute keeps the current schedule.",
 			},
 			"reboot_maintenance_schedule_id": {
 				Type:         schema.TypeString,
@@ -268,12 +275,16 @@ func customizeClusterAddonsDiff(ctx context.Context, d *schema.ResourceDiff, m i
 const rebootMaintenanceScheduleDescription = "ID of the maintenance schedule that sets when nodes may be rebooted or replaced. " +
 	"All windows of the schedule must have the same start time and duration, and must end on the day they start."
 
-func setClusterRebootMaintenanceSchedule(d *schema.ResourceData, cluster acloudapi.Cluster) {
-	identity := ""
-	if cluster.RebootMaintenanceSchedule != nil {
-		identity = cluster.RebootMaintenanceSchedule.Identity
+func setClusterMaintenanceSchedules(d *schema.ResourceData, cluster acloudapi.Cluster) {
+	d.Set("maintenance_schedule_id", maintenanceScheduleIdentity(cluster.MaintenanceSchedule))
+	d.Set("reboot_maintenance_schedule_id", maintenanceScheduleIdentity(cluster.RebootMaintenanceSchedule))
+}
+
+func maintenanceScheduleIdentity(maintenanceSchedule *acloudapi.MaintenanceSchedule) string {
+	if maintenanceSchedule == nil {
+		return ""
 	}
-	d.Set("reboot_maintenance_schedule_id", identity)
+	return maintenanceSchedule.Identity
 }
 
 func resourceClusterCreate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -341,7 +352,8 @@ func resourceClusterCreate(ctx context.Context, d *schema.ResourceData, m interf
 		d.Set("cloud_provider", cluster.CloudProvider)
 		d.Set("node_port_access", string(cluster.NodePortAccess))
 		d.Set("type", string(cluster.Type))
-		setClusterRebootMaintenanceSchedule(d, *cluster)
+		d.Set("cni", cluster.CNI)
+		setClusterMaintenanceSchedules(d, *cluster)
 		err := WaitUntilClusterHasStatus(ctx, d, m, org, *cluster, string(ClusterStateRunning))
 		if err != nil {
 			return diag.FromErr(fmt.Errorf("error while waiting for cluster: %w", err))
@@ -428,12 +440,7 @@ func resourceClusterRead(ctx context.Context, d *schema.ResourceData, m interfac
 	d.Set("enable_network_encryption", cluster.EnableNetworkEncryption)
 	d.Set("enable_auto_upgrade", cluster.AutoUpgrade)
 	d.Set("status", cluster.Status)
-	if cluster.MaintenanceSchedule != nil {
-		d.Set("maintenance_schedule_id", cluster.MaintenanceSchedule.Identity)
-	} else {
-		d.Set("maintenance_schedule_id", "")
-	}
-	setClusterRebootMaintenanceSchedule(d, *cluster)
+	setClusterMaintenanceSchedules(d, *cluster)
 	setClusterAddonsState(d, cluster.Addons)
 
 	return nil
@@ -458,12 +465,6 @@ func resourceClusterUpdate(ctx context.Context, d *schema.ResourceData, m interf
 	stopped := d.Get("stopped").(bool)
 	status := d.Get("status").(string)
 
-	updateChannel := d.Get("update_channel").(string)
-	if d.HasChange("update_channel") {
-		_, newVal := d.GetChange("update_channel")
-		updateChannel = newVal.(string)
-	}
-
 	version := d.Get("version").(string)
 	if d.HasChange("version") {
 		_, newVal := d.GetChange("version")
@@ -482,32 +483,32 @@ func resourceClusterUpdate(ctx context.Context, d *schema.ResourceData, m interf
 		enableHAControlPlane = newVal.(bool)
 	}
 
-	enableAutoUpgrade := d.Get("enable_auto_upgrade").(bool)
-	if d.HasChange("enable_auto_upgrade") {
-		_, newVal := d.GetChange("enable_auto_upgrade")
-		enableAutoUpgrade = newVal.(bool)
-	}
-
 	pss := d.Get("pod_security_standards_profile").(string)
 	if d.HasChange("pod_security_standards_profile") {
 		_, newVal := d.GetChange("pod_security_standards_profile")
 		pss = newVal.(string)
 	}
 
-	maintenanceScheduleIdentity := d.Get("maintenance_schedule_id").(string)
-	if d.HasChange("maintenance_schedule_id") {
-		_, newVal := d.GetChange("maintenance_schedule_id")
-		maintenanceScheduleIdentity = newVal.(string)
-	}
-
 	updateCluster := acloudapi.UpdateCluster{
-		UpdateChannel:               &updateChannel,
 		Version:                     &version,
 		PodSecurityStandardsProfile: &pss,
 		EnableNetworkEncryption:     &enableNetworkEncryption,
 		EnableHighAvailability:      &enableHAControlPlane,
-		EnableAutoUpgrade:           &enableAutoUpgrade,
-		MaintenanceScheduleIdentity: &maintenanceScheduleIdentity,
+	}
+
+	// Only send changed upgrade settings: the API removes the update channel when it is empty, and checks all upgrade
+	// settings when it gets one of them.
+	if d.HasChange("update_channel") {
+		_, newVal := d.GetChange("update_channel")
+		updateCluster.UpdateChannel = ToPtr(newVal.(string))
+	}
+	if d.HasChange("enable_auto_upgrade") {
+		_, newVal := d.GetChange("enable_auto_upgrade")
+		updateCluster.EnableAutoUpgrade = ToPtr(newVal.(bool))
+	}
+	if d.HasChange("maintenance_schedule_id") {
+		_, newVal := d.GetChange("maintenance_schedule_id")
+		updateCluster.MaintenanceScheduleIdentity = ToPtr(newVal.(string))
 	}
 
 	// PATCH semantics: leave nodePortAccess out unless it changed.

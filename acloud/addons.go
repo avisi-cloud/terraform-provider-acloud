@@ -27,10 +27,6 @@ func defaultClusterAddons() map[string]acloudapi.APIAddon {
 			Enabled:      false,
 			CustomValues: map[string]string{},
 		},
-		"amePool": {
-			Enabled:      false,
-			CustomValues: map[string]string{},
-		},
 		"certManager": {
 			Enabled:      false,
 			CustomValues: map[string]string{},
@@ -58,10 +54,6 @@ func defaultClusterAddons() map[string]acloudapi.APIAddon {
 		"kured": {
 			Enabled: true,
 			CustomValues: map[string]string{
-				"endTime":     "06:00",
-				"timeZone":    "UTC",
-				"startTime":   "0:00",
-				"rebootDays":  "sun,mon,tue,wed,thu,fri,sat",
 				"forceReboot": "false",
 			},
 		},
@@ -75,7 +67,16 @@ func mergeClusterAddons(base, overrides map[string]acloudapi.APIAddon) map[strin
 
 	merged := make(map[string]acloudapi.APIAddon, len(base)+len(overrides))
 	maps.Copy(merged, base)
-	maps.Copy(merged, overrides)
+	for name, override := range overrides {
+		// Keep the default custom values that the override leaves out, because the API returns them.
+		customValues := maps.Clone(base[name].CustomValues)
+		if customValues == nil {
+			customValues = map[string]string{}
+		}
+		maps.Copy(customValues, override.CustomValues)
+		override.CustomValues = customValues
+		merged[name] = override
+	}
 	return merged
 }
 

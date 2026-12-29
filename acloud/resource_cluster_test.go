@@ -41,6 +41,11 @@ type fakeClusterAPI struct {
 
 	// rebootSchedule is the identity of the reboot maintenance schedule; empty means the cluster has none.
 	rebootSchedule string
+
+	// maintenanceSchedule is the identity of the maintenance schedule; empty means the cluster has none.
+	maintenanceSchedule string
+	addons              map[string]acloudapi.APIAddon
+	withoutCloudAccount bool
 }
 
 func newFakeClusterAPI(t *testing.T) *fakeClusterAPI {
@@ -164,11 +169,19 @@ func (api *fakeClusterAPI) writeCluster(w http.ResponseWriter) {
 		EnableNetworkEncryption:      true,
 		NodePortAccess:               api.nodePortAccess,
 		Type:                         api.clusterType,
+		CNI:                          "CILIUM",
 		Status:                       string(ClusterStateRunning),
 		CloudAccount:                 &acloudapi.CloudAccountReference{Identity: "account-1"},
 	}
 	if api.rebootSchedule != "" {
 		cluster.RebootMaintenanceSchedule = &acloudapi.MaintenanceSchedule{Identity: api.rebootSchedule}
+	}
+	if api.maintenanceSchedule != "" {
+		cluster.MaintenanceSchedule = &acloudapi.MaintenanceSchedule{Identity: api.maintenanceSchedule}
+	}
+	cluster.Addons = api.addons
+	if api.withoutCloudAccount {
+		cluster.CloudAccount = nil
 	}
 	api.mu.Unlock()
 	raw, err := json.Marshal(cluster)
@@ -865,6 +878,121 @@ func TestResourceClusterUpdateRebootMaintenanceSchedule(t *testing.T) {
 			if got := newState.Attributes["reboot_maintenance_schedule_id"]; got != tt.wantState {
 				t.Fatalf("reboot_maintenance_schedule_id in state after update = %q, want %q", got, tt.wantState)
 			}
+		})
+	}
+}
+
+func TestResourceClusterCreateStoresServerDefaults(t *testing.T) {
+	api := newFakeClusterAPI(t)
+	api.maintenanceSchedule = testOtherRebootSchedule
+	d := schema.TestResourceDataRaw(t, resourceCluster().Schema, clusterConfig(nil))
+	if diags := resourceClusterCreate(context.Background(), d, api.meta()); diags.HasError() {
+		t.Fatalf("unexpected error: %v", diags)
+	}
+	for attribute, want := range map[string]string{"maintenance_schedule_id": testOtherRebootSchedule, "cni": "CILIUM"} {
+		if got := d.Get(attribute).(string); got != want {
+			t.Fatalf("%s in state after create = %q, want %q", attribute, got, want)
+		}
+	}
+}
+
+func TestDataSourceClusterWithoutCloudAccount(t *testing.T) {
+	api := newFakeClusterAPI(t)
+	api.withoutCloudAccount = true
+	api.rebootSchedule = testRebootSchedule
+	d := schema.TestResourceDataRaw(t, dataSourceCluster().Schema, map[string]interface{}{"environment": testEnvironment, "slug": testClusterSlug})
+	if diags := dataClusterRead(context.Background(), d, api.meta()); diags.HasError() {
+		t.Fatalf("unexpected error: %v", diags)
+	}
+	if got := d.Get("reboot_maintenance_schedule_id").(string); got != testRebootSchedule {
+		t.Fatalf("reboot_maintenance_schedule_id = %q, want %q", got, testRebootSchedule)
+	}
+}
+
+func TestResourceClusterServerDefaultsNoDiff(t *testing.T) {
+	for name, extra := range map[string]map[string]interface{}{
+		"not configured":       {},
+		"cni in lowercase":     {"cni": "cilium"},
+		"add-ons with a value": {"addons": []interface{}{map[string]interface{}{"name": "kured", "enabled": true, "custom_values": map[string]interface{}{"forceReboot": "false"}}}},
+		"add-ons without values": {"addons": []interface{}{
+			map[string]interface{}{"name": "kured", "enabled": true},
+			map[string]interface{}{"name": "ingressController", "enabled": false},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeClusterAPI(t)
+			api.nodePortAccess = acloudapi.NodePortAccessInternal
+			api.clusterType = acloudapi.ClusterTypeStaging
+			api.maintenanceSchedule = testRebootSchedule
+			// What the API returns for a cluster with the default add-ons.
+			api.addons = map[string]acloudapi.APIAddon{
+				"certManager":            {},
+				"cloudNativePG":          {},
+				"defaultNetworkPolicies": {Enabled: true},
+				"fluxOperator":           {},
+				"gpu":                    {},
+				"ingressController":      {CustomValues: map[string]string{"type": "ingress-nginx"}},
+				"kured":                  {Enabled: true, CustomValues: map[string]string{"forceReboot": "false"}},
+				"logging":                {},
+				"monitoring":             {},
+				"nfs":                    {},
+				"sealedSecrets":          {},
+			}
+			config := clusterConfig(extra)
+			d := schema.TestResourceDataRaw(t, resourceCluster().Schema, config)
+			d.SetId("cluster-uuid")
+			d.Set("slug", testClusterSlug)
+			if diags := resourceClusterRead(context.Background(), d, api.meta()); diags.HasError() {
+				t.Fatalf("unexpected error: %v", diags)
+			}
+			diff, err := resourceCluster().Diff(context.Background(), d.State(), terraform.NewResourceConfigRaw(config), api.meta())
+			if err != nil {
+				t.Fatalf("unexpected diff error: %v", err)
+			}
+			if diff != nil && !diff.Empty() {
+				t.Fatalf("expected no diff, got %v", diff)
+			}
+		})
+	}
+}
+
+func TestResourceClusterUpdateUpgradeSettings(t *testing.T) {
+	tests := []struct {
+		name    string
+		current string
+		config  map[string]interface{}
+		// The expected JSON values; empty means the key must be left out.
+		want                    string
+		wantAutoUpgrade         string
+		wantMaintenanceSchedule string
+	}{
+		{name: "auto upgrade is sent", config: clusterConfig(map[string]interface{}{"enable_auto_upgrade": true, "maintenance_schedule_id": testRebootSchedule}), wantAutoUpgrade: "true", wantMaintenanceSchedule: `"` + testRebootSchedule + `"`},
+		{name: "not configured is left out", config: clusterConfig(map[string]interface{}{"description": "changed"})},
+		{name: "unchanged is left out", current: "stable", config: clusterConfig(map[string]interface{}{"description": "changed", "update_channel": "stable"})},
+		{name: "changed is sent", current: "stable", config: clusterConfig(map[string]interface{}{"update_channel": "v1.34"}), want: `"v1.34"`},
+		{name: "removed is sent as empty", current: "stable", config: clusterConfig(nil), want: `""`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			r := resourceCluster()
+			api := newFakeClusterAPI(t)
+			meta := api.meta()
+			state := clusterState(t, acloudapi.NodePortAccessInternal)
+			state.Attributes["update_channel"] = tt.current
+			diff, err := r.Diff(ctx, state, terraform.NewResourceConfigRaw(tt.config), meta)
+			if err != nil {
+				t.Fatalf("unexpected diff error: %v", err)
+			}
+			if _, diags := r.Apply(ctx, state, diff, meta); diags.HasError() {
+				t.Fatalf("unexpected apply error: %v", diags)
+			}
+			if len(api.updateBodies) != 1 {
+				t.Fatalf("expected 1 update request, got %d", len(api.updateBodies))
+			}
+			assertJSONKey(t, api.updateBodies[0], "updateChannel", tt.want)
+			assertJSONKey(t, api.updateBodies[0], "enableAutoUpgrade", tt.wantAutoUpgrade)
+			assertJSONKey(t, api.updateBodies[0], "maintenanceScheduleIdentity", tt.wantMaintenanceSchedule)
 		})
 	}
 }
