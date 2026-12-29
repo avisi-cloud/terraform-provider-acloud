@@ -22,7 +22,7 @@ import (
 
 const testNodePoolID = 7
 
-// fakeNodePoolAPI is a minimal platform-api for one cluster with one node pool. It records the raw request bodies so
+// fakeNodePoolAPI is a minimal API for one cluster with one node pool. It records the raw request bodies so
 // tests can check which JSON keys the provider sends, and applies them like the API does.
 type fakeNodePoolAPI struct {
 	t      *testing.T
@@ -34,6 +34,14 @@ type fakeNodePoolAPI struct {
 	securityUpdatesOnJoin acloudapi.NodePoolSecurityUpdatesOnJoin
 	enableNodeReboots     bool
 	nodeRebootStrategy    acloudapi.NodePoolRebootStrategy
+	autoScaling           bool
+	minSize               int
+	maxSize               int
+	nodeAutoReplacement   bool
+	upgradeStrategy       acloudapi.NodePoolUpgradeStrategy
+	taints                []acloudapi.NodeTaint
+	labels                map[string]string
+	extraNodePools        []acloudapi.NodePool
 	requests              int
 	createBodies          []map[string]json.RawMessage
 	updateBodies          []map[string]json.RawMessage
@@ -41,7 +49,15 @@ type fakeNodePoolAPI struct {
 
 func newFakeNodePoolAPI(t *testing.T) *fakeNodePoolAPI {
 	t.Helper()
-	api := &fakeNodePoolAPI{t: t}
+	api := &fakeNodePoolAPI{
+		t:                   t,
+		minSize:             1,
+		maxSize:             1,
+		nodeAutoReplacement: true,
+		upgradeStrategy:     acloudapi.NodePoolUpgradeStrategyReplace,
+		// The default of the provider, so that a plan without the setting has no diff.
+		securityUpdatesOnJoin: acloudapi.NodePoolSecurityUpdatesOnJoinOff,
+	}
 	clusterPath := "/api/v1/orgs/" + testOrg + "/clusters/" + testEnvironment + "/" + testClusterSlug
 	poolsPath := clusterPath + "/pools"
 
@@ -52,7 +68,7 @@ func newFakeNodePoolAPI(t *testing.T) *fakeNodePoolAPI {
 	})
 	mux.HandleFunc("GET "+poolsPath, func(w http.ResponseWriter, r *http.Request) {
 		api.record(r, nil)
-		api.writeJSON(w, []acloudapi.NodePool{api.nodePool()})
+		api.writeJSON(w, append([]acloudapi.NodePool{api.nodePool()}, api.extraNodePools...))
 	})
 	mux.HandleFunc("POST "+poolsPath, func(w http.ResponseWriter, r *http.Request) {
 		api.apply(api.record(r, &api.createBodies))
@@ -152,6 +168,33 @@ func (api *fakeNodePoolAPI) apply(body map[string]json.RawMessage) {
 		}
 		api.nodeRebootStrategy = nodeRebootStrategy
 	}
+	api.applySizeAndUpgrades(body)
+}
+
+func (api *fakeNodePoolAPI) applySizeAndUpgrades(body map[string]json.RawMessage) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		api.t.Errorf("failed to marshal request body: %v", err)
+	}
+	var request acloudapi.CreateNodePool
+	if err := json.Unmarshal(raw, &request); err != nil {
+		api.t.Errorf("failed to unmarshal request body %q: %v", raw, err)
+	}
+	if request.Name == "" {
+		api.t.Error("the API refuses a request without a name")
+	}
+	if !request.AutoScaling && request.MinSize != request.MaxSize {
+		api.t.Errorf("the API refuses different sizes without auto scaling: %d and %d", request.MinSize, request.MaxSize)
+	}
+	api.autoScaling = request.AutoScaling
+	api.minSize = request.MinSize
+	api.maxSize = request.MaxSize
+	api.nodeAutoReplacement = request.NodeAutoReplacement
+	if request.UpgradeStrategy != "" {
+		api.upgradeStrategy = request.UpgradeStrategy
+	}
+	api.taints = request.Taints
+	api.labels = request.Labels
 }
 
 func (api *fakeNodePoolAPI) nodePool() acloudapi.NodePool {
@@ -162,8 +205,13 @@ func (api *fakeNodePoolAPI) nodePool() acloudapi.NodePool {
 		Identity:              "nodepool-uuid",
 		Name:                  "workers",
 		NodeSize:              "s5.small",
-		MinSize:               1,
-		MaxSize:               1,
+		AutoScaling:           api.autoScaling,
+		MinSize:               api.minSize,
+		MaxSize:               api.maxSize,
+		NodeAutoReplacement:   api.nodeAutoReplacement,
+		UpgradeStrategy:       api.upgradeStrategy,
+		Taints:                api.taints,
+		Labels:                api.labels,
 		BootDiskSource:        api.bootDiskSource,
 		VolumeSize:            api.volumeSize,
 		SecurityUpdatesOnJoin: api.securityUpdatesOnJoin,
@@ -374,7 +422,7 @@ func TestResourceNodepoolReadBootDisk(t *testing.T) {
 				t.Fatalf("unexpected error: %v", diags)
 			}
 			ds := schema.TestResourceDataRaw(t, dataSourceNodepool().Schema, map[string]interface{}{
-				"id":          strconv.Itoa(testNodePoolID),
+				"name":        "workers",
 				"environment": testEnvironment,
 				"cluster":     testClusterSlug,
 			})
@@ -438,14 +486,14 @@ func TestResourceNodepoolUpdateBootDisk(t *testing.T) {
 			name:            "unchanged configured values are left out",
 			stateSource:     acloudapi.NodePoolBootDiskSourceVolume,
 			stateSize:       80,
-			config:          nodepoolConfig(map[string]interface{}{"boot_disk_source": "volume", "volume_size": 80, "min_size": 2, "max_size": 2}),
+			config:          nodepoolConfig(map[string]interface{}{"boot_disk_source": "volume", "volume_size": 80, "node_count": 2}),
 			wantStateSource: "volume",
 			wantStateSize:   80,
 		},
 		{
 			name:            "not configured values are left out",
 			stateSource:     acloudapi.NodePoolBootDiskSourceNodeTypeDisk,
-			config:          nodepoolConfig(map[string]interface{}{"min_size": 2, "max_size": 2}),
+			config:          nodepoolConfig(map[string]interface{}{"node_count": 2}),
 			wantStateSource: "node-type-disk",
 			wantStateSize:   0,
 		},
@@ -597,7 +645,7 @@ func TestResourceNodepoolReadSecurityUpdatesOnJoin(t *testing.T) {
 				t.Fatalf("unexpected error: %v", diags)
 			}
 			ds := schema.TestResourceDataRaw(t, dataSourceNodepool().Schema, map[string]interface{}{
-				"id":          strconv.Itoa(testNodePoolID),
+				"name":        "workers",
 				"environment": testEnvironment,
 				"cluster":     testClusterSlug,
 			})
@@ -760,7 +808,7 @@ func TestResourceNodepoolReadReboots(t *testing.T) {
 				t.Fatalf("unexpected error: %v", diags)
 			}
 			ds := schema.TestResourceDataRaw(t, dataSourceNodepool().Schema, map[string]interface{}{
-				"id":          strconv.Itoa(testNodePoolID),
+				"name":        "workers",
 				"environment": testEnvironment,
 				"cluster":     testClusterSlug,
 			})
@@ -796,21 +844,21 @@ func TestResourceNodepoolUpdateReboots(t *testing.T) {
 			name:              "not configured keeps both",
 			enabled:           true,
 			strategy:          acloudapi.NodePoolRebootStrategyReplace,
-			config:            nodepoolConfig(map[string]interface{}{"min_size": 2, "max_size": 2}),
+			config:            nodepoolConfig(map[string]interface{}{"node_count": 2}),
 			wantEnable:        "true",
 			wantStateStrategy: "REPLACE",
 		},
 		{
 			name:       "not configured keeps reboots on with an API without the strategy",
 			enabled:    true,
-			config:     nodepoolConfig(map[string]interface{}{"min_size": 2, "max_size": 2}),
+			config:     nodepoolConfig(map[string]interface{}{"node_count": 2}),
 			wantEnable: "true",
 		},
 		{
 			name:              "unchanged configured strategy is left out",
 			enabled:           true,
 			strategy:          acloudapi.NodePoolRebootStrategyReplace,
-			config:            nodepoolConfig(map[string]interface{}{"enable_node_reboots": true, "node_reboot_strategy": "REPLACE", "min_size": 2, "max_size": 2}),
+			config:            nodepoolConfig(map[string]interface{}{"enable_node_reboots": true, "node_reboot_strategy": "REPLACE", "node_count": 2}),
 			wantEnable:        "true",
 			wantStateStrategy: "REPLACE",
 		},
@@ -896,6 +944,248 @@ func TestResourceNodepoolRebootsNotConfiguredDiff(t *testing.T) {
 				if attr := diff.Attributes[attribute]; attr != nil && (attr.Old != attr.New || attr.NewComputed) {
 					t.Fatalf("expected no diff for %s when it is not configured, got %#v", attribute, attr)
 				}
+			}
+		})
+	}
+}
+
+// readNodepoolState reads the node pool from the API into a state that was written with config.
+func readNodepoolState(t *testing.T, api *fakeNodePoolAPI, config map[string]interface{}) *terraform.InstanceState {
+	t.Helper()
+	d := schema.TestResourceDataRaw(t, resourceNodepool().Schema, config)
+	d.SetId(strconv.Itoa(testNodePoolID))
+	if diags := resourceNodepoolRead(context.Background(), d, api.meta()); diags.HasError() {
+		t.Fatalf("unexpected error: %v", diags)
+	}
+	return d.State()
+}
+
+func TestResourceNodepoolUpdateSendsAllSettings(t *testing.T) {
+	tests := []struct {
+		name string
+		// fromAutoScaling starts with auto scaling between 2 and 6 nodes instead of 1 node.
+		fromAutoScaling bool
+		config          map[string]interface{}
+		// want has the expected JSON values; empty means the key must be left out.
+		want map[string]string
+	}{
+		{
+			name:   "node count",
+			config: nodepoolConfig(map[string]interface{}{"node_count": 3}),
+			want:   map[string]string{"autoScaling": "false", "minSize": "3", "maxSize": "3"},
+		},
+		{
+			name:   "auto scaling",
+			config: nodepoolConfig(map[string]interface{}{"auto_scaling": true, "min_size": 2, "max_size": 4}),
+			want:   map[string]string{"autoScaling": "true", "minSize": "2", "maxSize": "4"},
+		},
+		{
+			name:            "auto scaling to a node count",
+			fromAutoScaling: true,
+			config:          nodepoolConfig(map[string]interface{}{"node_count": 4}),
+			want:            map[string]string{"autoScaling": "false", "minSize": "4", "maxSize": "4"},
+		},
+		{
+			name:   "node auto replacement off",
+			config: nodepoolConfig(map[string]interface{}{"node_auto_replacement": false}),
+			want:   map[string]string{"enableNodeAutoReplacement": "false"},
+		},
+		{
+			name:   "upgrade strategy",
+			config: nodepoolConfig(map[string]interface{}{"upgrade_strategy": "INPLACE"}),
+			want:   map[string]string{"upgradeStrategy": `"INPLACE"`},
+		},
+		{
+			name:   "unrelated change keeps the rest",
+			config: nodepoolConfig(map[string]interface{}{"labels": map[string]interface{}{"role": "worker"}}),
+			want:   map[string]string{"minSize": "1", "maxSize": "1", "enableNodeAutoReplacement": "true", "upgradeStrategy": ""},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newFakeNodePoolAPI(t)
+			meta := api.meta()
+			initial := nodepoolConfig(nil)
+			if tt.fromAutoScaling {
+				initial = nodepoolConfig(map[string]interface{}{"auto_scaling": true, "min_size": 2, "max_size": 6})
+				api.autoScaling, api.minSize, api.maxSize = true, 2, 6
+			}
+			state := readNodepoolState(t, api, initial)
+			diff, err := planNodepool(t, state, tt.config, meta)
+			if err != nil {
+				t.Fatalf("unexpected plan error: %v", err)
+			}
+			if diff == nil || diff.Empty() || diff.RequiresNew() {
+				t.Fatalf("expected an in-place update, got %v", diff)
+			}
+			newState, diags := resourceNodepool().Apply(context.Background(), state, diff, meta)
+			if diags.HasError() {
+				t.Fatalf("unexpected apply error: %v", diags)
+			}
+			if len(api.updateBodies) != 1 {
+				t.Fatalf("expected 1 update request, got %d", len(api.updateBodies))
+			}
+			assertJSONKey(t, api.updateBodies[0], "name", `"workers"`)
+			for key, want := range tt.want {
+				assertJSONKey(t, api.updateBodies[0], key, want)
+			}
+
+			diff, err = planNodepool(t, newState, tt.config, meta)
+			if err != nil {
+				t.Fatalf("unexpected plan error: %v", err)
+			}
+			if diff != nil && !diff.Empty() {
+				t.Fatalf("expected no diff after the update, got %v", diff)
+			}
+		})
+	}
+}
+
+func TestResourceNodepoolSizeDiff(t *testing.T) {
+	tests := []struct {
+		name        string
+		autoScaling bool
+		minSize     int
+		maxSize     int
+		config      map[string]interface{}
+		wantDiff    string
+	}{
+		{name: "node count", minSize: 3, maxSize: 3, config: nodepoolConfig(map[string]interface{}{"node_count": 3})},
+		{name: "auto scaling", autoScaling: true, minSize: 2, maxSize: 4, config: nodepoolConfig(map[string]interface{}{"auto_scaling": true, "min_size": 2, "max_size": 4})},
+		{name: "node count changed elsewhere", minSize: 5, maxSize: 5, config: nodepoolConfig(map[string]interface{}{"node_count": 3}), wantDiff: "node_count"},
+		{name: "max size changed elsewhere", autoScaling: true, minSize: 2, maxSize: 9, config: nodepoolConfig(map[string]interface{}{"auto_scaling": true, "min_size": 2, "max_size": 4}), wantDiff: "max_size"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newFakeNodePoolAPI(t)
+			api.autoScaling, api.minSize, api.maxSize = tt.autoScaling, tt.minSize, tt.maxSize
+			diff, err := planNodepool(t, readNodepoolState(t, api, tt.config), tt.config, api.meta())
+			if err != nil {
+				t.Fatalf("unexpected plan error: %v", err)
+			}
+			if tt.wantDiff == "" {
+				if diff != nil && !diff.Empty() {
+					t.Fatalf("expected no diff, got %v", diff)
+				}
+				return
+			}
+			if diff == nil || len(diff.Attributes) != 1 || diff.Attributes[tt.wantDiff] == nil {
+				t.Fatalf("expected only a diff for %s, got %v", tt.wantDiff, diff)
+			}
+		})
+	}
+}
+
+func TestResourceNodepoolUpgradeStrategyNotConfiguredDiff(t *testing.T) {
+	api := newFakeNodePoolAPI(t)
+	config := nodepoolConfig(nil)
+	state := readNodepoolState(t, api, config)
+	delete(config, "upgrade_strategy")
+	diff, err := planNodepool(t, state, config, api.meta())
+	if err != nil {
+		t.Fatalf("unexpected plan error: %v", err)
+	}
+	if diff != nil && !diff.Empty() {
+		t.Fatalf("expected no diff, got %v", diff)
+	}
+}
+
+func TestResourceNodepoolRenameRequiresReplacement(t *testing.T) {
+	api := newFakeNodePoolAPI(t)
+	state := readNodepoolState(t, api, nodepoolConfig(nil))
+	diff, err := planNodepool(t, state, nodepoolConfig(map[string]interface{}{"name": "renamed"}), api.meta())
+	if err != nil {
+		t.Fatalf("unexpected plan error: %v", err)
+	}
+	if diff == nil || !diff.RequiresNew() {
+		t.Fatalf("expected a replacement, got %v", diff)
+	}
+}
+
+func TestResourceNodepoolImport(t *testing.T) {
+	clusterID := testEnvironment + "/" + testClusterSlug + "/" + strconv.Itoa(testNodePoolID)
+	for name, tt := range map[string]struct {
+		id     string
+		config map[string]interface{}
+	}{
+		"organisation of the provider": {id: clusterID},
+		"organisation in the ID":       {id: testOrg + "/" + clusterID, config: map[string]interface{}{"organisation": testOrg}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeNodePoolAPI(t)
+			api.minSize, api.maxSize = 3, 3
+			api.taints = []acloudapi.NodeTaint{{Key: "dedicated", Value: "orders", Effect: "NoSchedule"}}
+			meta := api.meta()
+			if tt.config != nil {
+				meta.Organisation = ""
+			}
+
+			d := resourceNodepool().Data(&terraform.InstanceState{ID: tt.id})
+			imported, err := resourceNodepool().Importer.StateContext(context.Background(), d, meta)
+			if err != nil {
+				t.Fatalf("unexpected import error: %v", err)
+			}
+			state, diags := resourceNodepool().RefreshWithoutUpgrade(context.Background(), imported[0].State(), meta)
+			if diags.HasError() {
+				t.Fatalf("unexpected read error: %v", diags)
+			}
+			if state.ID != strconv.Itoa(testNodePoolID) {
+				t.Fatalf("ID after import = %q, want %d", state.ID, testNodePoolID)
+			}
+
+			config := nodepoolConfig(tt.config)
+			config["node_count"] = 3
+			config["taints"] = []interface{}{map[string]interface{}{"key": "dedicated", "value": "orders", "effect": "NoSchedule"}}
+			// nodepoolRawConfig can not convert taints.
+			state.RawConfig = nodepoolRawConfig(t, nodepoolConfig(tt.config))
+			diff, err := resourceNodepool().Diff(context.Background(), state, terraform.NewResourceConfigRaw(config), meta)
+			if err != nil {
+				t.Fatalf("unexpected plan error: %v", err)
+			}
+			if diff != nil && !diff.Empty() {
+				t.Fatalf("expected no diff after import, got %v", diff)
+			}
+		})
+	}
+
+	for _, id := range []string{"7", "cluster/7", "environment//7", "a/b/c/d/7"} {
+		t.Run("invalid "+id, func(t *testing.T) {
+			d := resourceNodepool().Data(&terraform.InstanceState{ID: id})
+			if _, err := resourceNodepool().Importer.StateContext(context.Background(), d, nil); err == nil {
+				t.Fatalf("expected import ID %q to be refused", id)
+			}
+		})
+	}
+}
+
+func TestDataSourceNodepoolSelectsByName(t *testing.T) {
+	for name, tt := range map[string]struct {
+		extra   []acloudapi.NodePool
+		wantErr string
+	}{
+		"another node pool":  {extra: []acloudapi.NodePool{{ID: 8, Name: "database"}}},
+		"two with this name": {extra: []acloudapi.NodePool{{ID: 8, Name: "workers"}}, wantErr: "found 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeNodePoolAPI(t)
+			api.extraNodePools = tt.extra
+			d := schema.TestResourceDataRaw(t, dataSourceNodepool().Schema, map[string]interface{}{
+				"name":        "workers",
+				"environment": testEnvironment,
+				"cluster":     testClusterSlug,
+			})
+			diags := dataNodepoolRead(context.Background(), d, api.meta())
+			if tt.wantErr != "" {
+				if got := fmt.Sprint(diags); !strings.Contains(got, tt.wantErr) {
+					t.Fatalf("expected an error with %q, got %v", tt.wantErr, got)
+				}
+				return
+			}
+			if diags.HasError() {
+				t.Fatalf("unexpected error: %v", diags)
+			}
+			if d.Id() != strconv.Itoa(testNodePoolID) || d.Get("identity").(string) != "nodepool-uuid" {
+				t.Fatalf("unexpected node pool: id %q, identity %q", d.Id(), d.Get("identity"))
 			}
 		})
 	}

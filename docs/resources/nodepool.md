@@ -48,7 +48,7 @@ resource "acloud_nodepool" "workers" {
 
 - `cluster` (String) Slug of the Cluster. Can only be set on creation.
 - `environment` (String) Slug of the Environment. Can only be set on creation.
-- `name` (String) Name of the Node Pool
+- `name` (String) Name of the Node Pool. Can only be set on creation.
 - `node_size` (String) Type of machines in the Node Pool
 
 ### Optional
@@ -63,8 +63,8 @@ resource "acloud_nodepool" "workers" {
 - `labels` (Map of String) Labels to put on the nodes in the Node Pool
 - `max_size` (Number) Maximum amount of nodes in the Node Pool. Used when auto_scaling is set to `true`.
 - `min_size` (Number) Minimum amount of nodes in the Node Pool. Used when auto_scaling is set to `true`.
-- `node_auto_replacement` (Boolean) Auto healing for nodes within this node pool
-- `node_count` (Number) Number of nodes in the Node Pool. Used when auto_scaling is set to `false`.
+- `node_auto_replacement` (Boolean) Auto healing for nodes within this node pool. Set it to `false` for a Bring Your Own Node cluster.
+- `node_count` (Number) Number of nodes in the Node Pool. Used when auto_scaling is set to `false`. Set it to `0` for a Bring Your Own Node cluster.
 - `node_reboot_strategy` (String) How nodes that need a reboot are handled. Only has an effect when `enable_node_reboots` is `true`. `KURED` drains the node and reboots it in place. `REPLACE` adds a new node first, then drains and deletes the old one, inside the windows of the cluster's reboot maintenance schedule. `REPLACE` requires a reboot maintenance schedule on the cluster and a recent cluster version, and is not supported on bring-your-own-node clusters. The `acloud_cluster` resource has no attribute for the reboot maintenance schedule, so if the cluster has none, set it outside Terraform first. A new Node Pool uses `KURED` when the attribute is not set. Removing the attribute keeps the current value.
 - `organisation` (String) Slug of the Organisation. Can only be set on creation.
 - `organisation_slug` (String, Deprecated) Deprecated: use `organisation` instead.
@@ -86,3 +86,15 @@ Required:
 - `effect` (String) Effect of the taint: `NoSchedule`, `PreferNoSchedule` or `NoExecute`.
 - `key` (String) Key of the taint.
 - `value` (String) Value of the taint.
+
+## Import
+
+Import is supported using the following syntax:
+
+```shell
+# Import a node pool by the slugs of its environment and cluster, and its ID. The acloud_nodepool data source returns the ID.
+terraform import acloud_nodepool.workers production/orders/1001
+
+# Put the organisation slug in front when the resource sets organisation.
+terraform import acloud_nodepool.workers example-org/production/orders/1001
+```

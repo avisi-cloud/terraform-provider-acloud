@@ -64,8 +64,8 @@ func dataSourceNodepool() *schema.Resource {
 			},
 			"name": {
 				Type:        schema.TypeString,
-				Computed:    true,
-				Description: "Name of the Node Pool",
+				Required:    true,
+				Description: "Name of the Node Pool.",
 			},
 			"availability_zone": {
 				Type:        schema.TypeString,
@@ -119,22 +119,18 @@ func dataNodepoolRead(ctx context.Context, d *schema.ResourceData, m interface{}
 		return diag.FromErr(fmt.Errorf("failed to find node pool: %w", err))
 	}
 
-	nodePoolID, _ := strconv.Atoi(d.Get("id").(string))
-
-	idx := slices.IndexFunc(nodePools, func(pool acloudapi.NodePool) bool {
-		return pool.ID == nodePoolID
+	name := d.Get("name").(string)
+	nodePools = slices.DeleteFunc(nodePools, func(pool acloudapi.NodePool) bool {
+		return pool.Name != name
 	})
-
-	if idx == -1 {
-		return diag.FromErr(fmt.Errorf("nodepool was not found"))
+	if len(nodePools) != 1 {
+		return diag.FromErr(fmt.Errorf("expected 1 node pool with name %q, found %d", name, len(nodePools)))
 	}
-
-	nodePool := nodePools[idx]
+	nodePool := nodePools[0]
 
 	d.SetId(strconv.Itoa(nodePool.ID))
+	d.Set("identity", nodePool.Identity)
 	d.Set("name", nodePool.Name)
-	d.Set("node_size", nodePool.NodeSize)
-	d.Set("auto_scaling", nodePool.AutoScaling)
 	d.Set("availability_zone", nodePool.AvailabilityZone)
 	d.Set("security_updates_on_join", string(nodePool.SecurityUpdatesOnJoin))
 	setNodepoolReboots(d, nodePool)
