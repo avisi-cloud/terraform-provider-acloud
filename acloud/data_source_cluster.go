@@ -164,7 +164,9 @@ func dataClusterRead(ctx context.Context, d *schema.ResourceData, m interface{})
 	d.Set("name", cluster.Name)
 	d.Set("description", cluster.Description)
 	d.Set("slug", cluster.Slug)
-	d.Set("cloud_account_identity", cluster.CloudAccount.Identity)
+	if cluster.CloudAccount != nil {
+		d.Set("cloud_account_identity", cluster.CloudAccount.Identity)
+	}
 	d.Set("delete_protection", cluster.DeleteProtection)
 	d.Set("cloud_provider", cluster.CloudProvider)
 	d.Set("type", string(cluster.Type))
@@ -174,12 +176,7 @@ func dataClusterRead(ctx context.Context, d *schema.ResourceData, m interface{})
 	d.Set("node_port_access", string(cluster.NodePortAccess))
 	d.Set("enable_multi_availability_zones", cluster.EnableMultiAvailAbilityZones)
 	d.Set("status", cluster.Status)
-	if cluster.MaintenanceSchedule != nil {
-		d.Set("maintenance_schedule_id", cluster.MaintenanceSchedule.Identity)
-	} else {
-		d.Set("maintenance_schedule_id", "")
-	}
-	setClusterRebootMaintenanceSchedule(d, *cluster)
+	setClusterMaintenanceSchedules(d, *cluster)
 	flattenedAddons := flattenClusterAddons(cluster.Addons)
 	d.Set("addons", flattenedAddons)
 
