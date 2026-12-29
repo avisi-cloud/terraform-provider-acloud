@@ -90,7 +90,7 @@ func dataSourceNodepool() *schema.Resource {
 			"boot_disk_source": {
 				Type:        schema.TypeString,
 				Computed:    true,
-				Description: bootDiskSourceDescription + " Empty for cloud providers without boot disk choices.",
+				Description: bootDiskSourceDescription,
 			},
 			"volume_size": {
 				Type:        schema.TypeInt,

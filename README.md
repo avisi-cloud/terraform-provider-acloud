@@ -132,9 +132,8 @@ Use the resources directly when you need something the modules don't expose.
 
 - **Import only works for `acloud_cloud_account` and `acloud_nodepool`.** Environments and clusters read with values
   that an import doesn't set (`slug`, `environment`), so `terraform import` of those fails.
-- **`acloud_nodepool` needs `upgrade_strategy` on create.** Leaving it out fails with
-  `cannot parse upgradeStrategy: unsupported upgrade strategy`. Set one of the values on the resource page.
-- **The `acloud_maintenance_schedule` data source requires `organisation`,** even when the provider sets one.
+- **The `acloud_maintenance_schedule` and `acloud_nodepool` data sources require `organisation`,** even when the
+  provider sets one.
 
 ## Development
 

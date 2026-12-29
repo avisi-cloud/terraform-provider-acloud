@@ -56,7 +56,7 @@ resource "acloud_nodepool" "workers" {
 - `annotations` (Map of String) Annotations to put on the nodes in the Node Pool
 - `auto_scaling` (Boolean) Enables auto scaling of the Node Pool when set to `true`
 - `availability_zone` (String) Availability Zone in which the nodes will be provisioned. Can only be set on creation.
-- `boot_disk_source` (String) What new nodes boot from. `volume`: a separate volume of `volume_size` GB. `node-type-disk`: the disk that comes with the node type, without a separate volume; the cloud provider must allow it. Only supported on OpenStack. Applies only to nodes created after the change. When not set, the cloud provider's base source is used, and removing the attribute keeps the current value.
+- `boot_disk_source` (String) What new nodes boot from. `volume`: a separate volume of `volume_size` GB. `node-type-disk`: the disk that comes with the node type, without a separate volume; only supported on OpenStack, and the cloud provider must allow it. Applies only to nodes created after the change. When not set, the cloud provider's base source is used, and removing the attribute keeps the current value.
 - `cluster_slug` (String, Deprecated) Deprecated: use `cluster` instead.
 - `enable_node_reboots` (Boolean) Reboots or replaces nodes automatically when they need a reboot, depending on `node_reboot_strategy`. With `auto_scaling`, this requires `security_updates_on_join` to be `INSTALL_AND_REBOOT` or `UPGRADE_AND_REBOOT`. A new Node Pool has this off when the attribute is not set. Removing the attribute keeps the current value.
 - `environment_slug` (String, Deprecated) Deprecated: use `environment` instead.
@@ -70,8 +70,8 @@ resource "acloud_nodepool" "workers" {
 - `organisation_slug` (String, Deprecated) Deprecated: use `organisation` instead.
 - `security_updates_on_join` (String) Which OS package updates a new node installs during bring-up, before it joins the cluster. `OFF` installs nothing and is the default. `INSTALL` installs only the security updates. `INSTALL_AND_REBOOT` does the same as `INSTALL` and then reboots the node when the updates require it. `UPGRADE` installs all pending package updates, including updates that are not security updates. `UPGRADE_AND_REBOOT` does the same as `UPGRADE` and then reboots the node when the updates require it. The setting applies only when a node first joins, not to in-place upgrades of existing nodes.
 - `taints` (Block List) Taints to put on the nodes in the Node Pool (see [below for nested schema](#nestedblock--taints))
-- `upgrade_strategy` (String) Specify the upgrade strategy for nodes in this pool
-- `volume_size` (Number) Size in GB of the volume new nodes boot from, when `boot_disk_source` is `volume`. `0` means the default size of the cloud provider. The cloud provider must allow a custom volume size. Applies only to nodes created after the change. Leave it out for the default size: the API stores the default size as not set, so configuring the default size itself (50) shows a diff on every plan. Can not be combined with `boot_disk_source = "node-type-disk"`.
+- `upgrade_strategy` (String) Specify the upgrade strategy for nodes in this pool. When not set, a new Node Pool uses the default of the API, and removing the attribute keeps the current value.
+- `volume_size` (Number) Size in GB of the volume new nodes boot from, when `boot_disk_source` is `volume`. `0` means the default size of the cloud provider. Only supported on OpenStack and vSphere, and the cloud provider must allow a custom volume size. Applies only to nodes created after the change. Leave it out for the default size: the API stores the default size as not set, so configuring the default size itself (50 on OpenStack, 60 on vSphere) shows a diff on every plan. Can not be combined with `boot_disk_source = "node-type-disk"`.
 
 ### Read-Only
 
@@ -95,6 +95,6 @@ Import is supported using the following syntax:
 # Import a node pool by the slugs of its environment and cluster, and its ID. The acloud_nodepool data source returns the ID.
 terraform import acloud_nodepool.workers production/orders/1001
 
-# Put the organisation slug in front when the resource sets organisation.
+# Put the organisation slug in front only when the resource sets organisation. Otherwise the next plan replaces the node pool.
 terraform import acloud_nodepool.workers example-org/production/orders/1001
 ```

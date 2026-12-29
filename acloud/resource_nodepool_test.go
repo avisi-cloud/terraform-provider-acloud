@@ -229,11 +229,10 @@ func (api *fakeNodePoolAPI) writeJSON(w http.ResponseWriter, value interface{}) 
 
 func nodepoolConfig(extra map[string]interface{}) map[string]interface{} {
 	raw := map[string]interface{}{
-		"environment": testEnvironment,
-		"cluster":     testClusterSlug,
-		"name":        "workers",
-		"node_size":   "s5.small",
-		// Create fails without an upgrade strategy, see resourceNodepoolCreate.
+		"environment":      testEnvironment,
+		"cluster":          testClusterSlug,
+		"name":             "workers",
+		"node_size":        "s5.small",
 		"upgrade_strategy": string(acloudapi.NodePoolUpgradeStrategyReplace),
 	}
 	for k, v := range extra {
@@ -1053,6 +1052,7 @@ func TestResourceNodepoolSizeDiff(t *testing.T) {
 		{name: "auto scaling", autoScaling: true, minSize: 2, maxSize: 4, config: nodepoolConfig(map[string]interface{}{"auto_scaling": true, "min_size": 2, "max_size": 4})},
 		{name: "node count changed elsewhere", minSize: 5, maxSize: 5, config: nodepoolConfig(map[string]interface{}{"node_count": 3}), wantDiff: "node_count"},
 		{name: "max size changed elsewhere", autoScaling: true, minSize: 2, maxSize: 9, config: nodepoolConfig(map[string]interface{}{"auto_scaling": true, "min_size": 2, "max_size": 4}), wantDiff: "max_size"},
+		{name: "auto scaling without a node count", autoScaling: true, minSize: 2, maxSize: 4, config: nodepoolConfig(map[string]interface{}{"auto_scaling": true, "min_size": 2, "max_size": 4, "node_count": 1})},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1072,6 +1072,86 @@ func TestResourceNodepoolSizeDiff(t *testing.T) {
 				t.Fatalf("expected only a diff for %s, got %v", tt.wantDiff, diff)
 			}
 		})
+	}
+}
+
+func TestResourceNodepoolAutoScalingOffShowsNodeCount(t *testing.T) {
+	api := newFakeNodePoolAPI(t)
+	api.autoScaling, api.minSize, api.maxSize = true, 2, 6
+	state := readNodepoolState(t, api, nodepoolConfig(map[string]interface{}{"auto_scaling": true, "min_size": 2, "max_size": 6}))
+	diff, err := planNodepool(t, state, nodepoolConfig(nil), api.meta())
+	if err != nil {
+		t.Fatalf("unexpected plan error: %v", err)
+	}
+	if diff == nil || diff.Attributes["node_count"] == nil {
+		t.Fatalf("expected the plan to show the new node count, got %v", diff)
+	}
+	if got := diff.Attributes["node_count"]; got.Old != "2" || got.New != "1" {
+		t.Fatalf("node_count diff = %q -> %q, want 2 -> 1", got.Old, got.New)
+	}
+}
+
+func TestResourceNodepoolNameValidation(t *testing.T) {
+	for name, valid := range map[string]bool{
+		"workers":                    true,
+		"Workers-2":                  true,
+		"w":                          true,
+		"a234567890123456789012345":  true,
+		"a2345678901234567890123456": false,
+		"workers_new":                false,
+		"-workers":                   false,
+		"workers-":                   false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := nodepoolConfig(map[string]interface{}{"name": name})
+			if _, err := planNodepool(t, &terraform.InstanceState{}, config, nil); (err == nil) != valid {
+				t.Fatalf("new node pool %q: valid = %t, got %v", name, valid, err)
+			}
+			state := nodepoolState(t, acloudapi.NodePoolBootDiskSourceVolume, 0)
+			state.Attributes["name"] = "old name"
+			if _, err := planNodepool(t, state, config, nil); (err == nil) != valid {
+				t.Fatalf("rename to %q: valid = %t, got %v", name, valid, err)
+			}
+			state.Attributes["name"] = name
+			if _, err := planNodepool(t, state, config, nil); err != nil {
+				t.Fatalf("expected the existing name %q to be accepted, got %v", name, err)
+			}
+			config["availability_zone"] = "eu-west-1a"
+			if _, err := planNodepool(t, state, config, nil); (err == nil) != valid {
+				t.Fatalf("replacement with name %q: valid = %t, got %v", name, valid, err)
+			}
+		})
+	}
+}
+
+func TestResourceNodepoolEmptyNameIsRefused(t *testing.T) {
+	config := nodepoolConfig(map[string]interface{}{"name": ""})
+	if diags := Provider().ValidateResource("acloud_nodepool", terraform.NewResourceConfigRaw(config)); !diags.HasError() {
+		t.Fatal("expected an empty name to be refused")
+	}
+}
+
+func TestResourceNodepoolReplaceWithoutUpgradeStrategy(t *testing.T) {
+	api := newFakeNodePoolAPI(t)
+	config := nodepoolConfig(nil)
+	state := readNodepoolState(t, api, config)
+	delete(config, "upgrade_strategy")
+	config["name"] = "renamed"
+	diff, err := planNodepool(t, state, config, api.meta())
+	if err != nil {
+		t.Fatalf("unexpected plan error: %v", err)
+	}
+	if diff == nil || !diff.RequiresNew() {
+		t.Fatalf("expected a replacement, got %v", diff)
+	}
+
+	d := schema.TestResourceDataRaw(t, resourceNodepool().Schema, config)
+	if diags := resourceNodepoolCreate(context.Background(), d, api.meta()); diags.HasError() {
+		t.Fatalf("unexpected error: %v", diags)
+	}
+	assertJSONKey(t, api.createBodies[0], "upgradeStrategy", "")
+	if got := d.Get("upgrade_strategy").(string); got != string(api.upgradeStrategy) {
+		t.Fatalf("upgrade_strategy in state after create = %q, want %q", got, api.upgradeStrategy)
 	}
 }
 
