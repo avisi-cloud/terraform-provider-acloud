@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -73,7 +74,8 @@ func resourceNodepool() *schema.Resource {
 			"name": {
 				Type:        schema.TypeString,
 				Required:    true,
-				Description: "Name of the Node Pool",
+				ForceNew:    true,
+				Description: "Name of the Node Pool. Can only be set on creation.",
 			},
 			"availability_zone": {
 				Type:        schema.TypeString,
@@ -87,10 +89,11 @@ func resourceNodepool() *schema.Resource {
 				Description: "Type of machines in the Node Pool",
 			},
 			"node_count": {
-				Type:        schema.TypeInt,
-				Optional:    true,
-				Default:     1,
-				Description: "Number of nodes in the Node Pool. Used when auto_scaling is set to `false`.",
+				Type:             schema.TypeInt,
+				Optional:         true,
+				Default:          1,
+				Description:      "Number of nodes in the Node Pool. Used when auto_scaling is set to `false`. Set it to `0` for a Bring Your Own Node cluster.",
+				DiffSuppressFunc: suppressWithAutoScaling,
 			},
 			"auto_scaling": {
 				Type:        schema.TypeBool,
@@ -99,26 +102,29 @@ func resourceNodepool() *schema.Resource {
 				Description: "Enables auto scaling of the Node Pool when set to `true`",
 			},
 			"min_size": {
-				Type:        schema.TypeInt,
-				Optional:    true,
-				Default:     1,
-				Description: "Minimum amount of nodes in the Node Pool. Used when auto_scaling is set to `true`.",
+				Type:             schema.TypeInt,
+				Optional:         true,
+				Default:          1,
+				Description:      "Minimum amount of nodes in the Node Pool. Used when auto_scaling is set to `true`.",
+				DiffSuppressFunc: suppressWithoutAutoScaling,
 			},
 			"max_size": {
-				Type:        schema.TypeInt,
-				Optional:    true,
-				Default:     1,
-				Description: "Maximum amount of nodes in the Node Pool. Used when auto_scaling is set to `true`.",
+				Type:             schema.TypeInt,
+				Optional:         true,
+				Default:          1,
+				Description:      "Maximum amount of nodes in the Node Pool. Used when auto_scaling is set to `true`.",
+				DiffSuppressFunc: suppressWithoutAutoScaling,
 			},
 			"node_auto_replacement": {
 				Type:        schema.TypeBool,
 				Optional:    true,
 				Default:     true,
-				Description: "Auto healing for nodes within this node pool",
+				Description: "Auto healing for nodes within this node pool. Set it to `false` for a Bring Your Own Node cluster.",
 			},
 			"upgrade_strategy": {
 				Type:        schema.TypeString,
 				Optional:    true,
+				Computed:    true,
 				Description: "Specify the upgrade strategy for nodes in this pool",
 				ValidateFunc: validation.StringInSlice([]string{
 					string(acloudapi.NodePoolUpgradeStrategyReplace),
@@ -204,9 +210,32 @@ func resourceNodepool() *schema.Resource {
 			},
 		},
 		Importer: &schema.ResourceImporter{
-			StateContext: schema.ImportStatePassthroughContext,
+			StateContext: importNodepool,
 		},
 	}
+}
+
+func suppressWithAutoScaling(_, _, _ string, d *schema.ResourceData) bool {
+	return d.Id() != "" && d.Get("auto_scaling").(bool)
+}
+
+func suppressWithoutAutoScaling(_, _, _ string, d *schema.ResourceData) bool {
+	return d.Id() != "" && !d.Get("auto_scaling").(bool)
+}
+
+func importNodepool(_ context.Context, d *schema.ResourceData, _ interface{}) ([]*schema.ResourceData, error) {
+	parts := strings.Split(d.Id(), "/")
+	if len(parts) == 4 {
+		d.Set("organisation", parts[0])
+		parts = parts[1:]
+	}
+	if len(parts) != 3 || slices.Contains(parts, "") {
+		return nil, fmt.Errorf("invalid import ID %q: use [organisation/]environment/cluster/node-pool-id", d.Id())
+	}
+	d.Set("environment", parts[0])
+	d.Set("cluster", parts[1])
+	d.SetId(parts[2])
+	return []*schema.ResourceData{d}, nil
 }
 
 const enableNodeRebootsDescription = "Reboots or replaces nodes automatically when they need a reboot, depending on `node_reboot_strategy`. " +
@@ -286,6 +315,24 @@ func setNodepoolBootDisk(d *schema.ResourceData, nodePool acloudapi.NodePool) {
 	d.Set("volume_size", volumeSize)
 }
 
+// nodepoolSize returns the minimum and maximum size to send. Without auto scaling, both are the node count.
+func nodepoolSize(d *schema.ResourceData) (int, int) {
+	if !d.Get("auto_scaling").(bool) {
+		nodeCount := d.Get("node_count").(int)
+		return nodeCount, nodeCount
+	}
+	return d.Get("min_size").(int), d.Get("max_size").(int)
+}
+
+func setNodepoolSize(d *schema.ResourceData, nodePool acloudapi.NodePool) {
+	d.Set("auto_scaling", nodePool.AutoScaling)
+	d.Set("min_size", nodePool.MinSize)
+	d.Set("max_size", nodePool.MaxSize)
+	if !nodePool.AutoScaling {
+		d.Set("node_count", nodePool.MinSize)
+	}
+}
+
 func setNodepoolReboots(d *schema.ResourceData, nodePool acloudapi.NodePool) {
 	d.Set("enable_node_reboots", nodePool.EnableNodeReboots)
 	d.Set("node_reboot_strategy", string(nodePool.NodeRebootStrategy))
@@ -300,15 +347,7 @@ func resourceNodepoolCreate(ctx context.Context, d *schema.ResourceData, m inter
 		return diag.FromErr(fmt.Errorf("cluster was not found: %w", err))
 	}
 
-	nodeCount := d.Get("node_count").(int)
-	minNodePoolCount := d.Get("min_size").(int)
-	maxNodePoolCount := d.Get("max_size").(int)
-
-	autoScaling := d.Get("auto_scaling").(bool)
-	if !autoScaling {
-		minNodePoolCount = nodeCount
-		maxNodePoolCount = nodeCount
-	}
+	minSize, maxSize := nodepoolSize(d)
 
 	upgradeStrategy, err := acloudapi.ParseNodePoolUpgradeStrategy(d.Get("upgrade_strategy").(string))
 	if err != nil {
@@ -346,9 +385,9 @@ func resourceNodepoolCreate(ctx context.Context, d *schema.ResourceData, m inter
 		NodeSize: d.Get("node_size").(string),
 		// TODO: not yet supported by the API
 		// NodeCount: nodeCount,
-		AutoScaling:           autoScaling,
-		MinSize:               minNodePoolCount,
-		MaxSize:               maxNodePoolCount,
+		AutoScaling:           d.Get("auto_scaling").(bool),
+		MinSize:               minSize,
+		MaxSize:               maxSize,
 		AvailabilityZone:      d.Get("availability_zone").(string),
 		Annotations:           castInterfaceMap(d.Get("annotations").(map[string]interface{})),
 		Labels:                castInterfaceMap(d.Get("labels").(map[string]interface{})),
@@ -393,6 +432,18 @@ func castNodeTaints(taints []interface{}) []acloudapi.NodeTaint {
 		result = append(result, newTaint)
 	}
 
+	return result
+}
+
+func flattenNodeTaints(taints []acloudapi.NodeTaint) []interface{} {
+	result := make([]interface{}, 0, len(taints))
+	for _, taint := range taints {
+		result = append(result, map[string]interface{}{
+			"key":    taint.Key,
+			"value":  taint.Value,
+			"effect": taint.Effect,
+		})
+	}
 	return result
 }
 
@@ -462,14 +513,13 @@ func resourceNodepoolRead(ctx context.Context, d *schema.ResourceData, m interfa
 	d.Set("identity", nodePool.Identity)
 	d.Set("name", nodePool.Name)
 	d.Set("node_size", nodePool.NodeSize)
-	d.Set("auto_scaling", nodePool.AutoScaling)
+	setNodepoolSize(d, nodePool)
 	d.Set("availability_zone", nodePool.AvailabilityZone)
 	d.Set("node_auto_replacement", nodePool.NodeAutoReplacement)
-	d.Set("min_size", nodePool.MinSize)
-	d.Set("max_size", nodePool.MaxSize)
+	d.Set("upgrade_strategy", string(nodePool.UpgradeStrategy))
 	d.Set("annotations", annotations)
 	d.Set("labels", labels)
-	d.Set("taints", nodePool.Taints)
+	d.Set("taints", flattenNodeTaints(nodePool.Taints))
 	d.Set("security_updates_on_join", string(nodePool.SecurityUpdatesOnJoin))
 	setNodepoolReboots(d, nodePool)
 	setNodepoolBootDisk(d, nodePool)
@@ -491,6 +541,17 @@ func resourceNodepoolUpdate(ctx context.Context, d *schema.ResourceData, m inter
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("cannot parse securityUpdatesOnJoin: %w", err))
 	}
+
+	// Only send a changed strategy; left out, the API keeps the stored value.
+	var upgradeStrategy acloudapi.NodePoolUpgradeStrategy
+	if value := d.Get("upgrade_strategy").(string); d.HasChange("upgrade_strategy") && value != "" {
+		upgradeStrategy, err = acloudapi.ParseNodePoolUpgradeStrategy(value)
+		if err != nil {
+			return diag.FromErr(fmt.Errorf("cannot parse upgradeStrategy: %w", err))
+		}
+	}
+
+	minSize, maxSize := nodepoolSize(d)
 
 	// Only send a changed strategy; left out, the API keeps the stored value.
 	var nodeRebootStrategy acloudapi.NodePoolRebootStrategy
@@ -517,9 +578,13 @@ func resourceNodepoolUpdate(ctx context.Context, d *schema.ResourceData, m inter
 	// EnableNodeReboots is always sent, because the API turns node reboots off when it is left out. When it is not
 	// configured, this is the current value from the state.
 	updateNodepool := acloudapi.CreateNodePool{
+		Name:                  d.Get("name").(string),
 		NodeSize:              d.Get("node_size").(string),
-		MinSize:               d.Get("min_size").(int),
-		MaxSize:               d.Get("max_size").(int),
+		AutoScaling:           d.Get("auto_scaling").(bool),
+		MinSize:               minSize,
+		MaxSize:               maxSize,
+		NodeAutoReplacement:   d.Get("node_auto_replacement").(bool),
+		UpgradeStrategy:       upgradeStrategy,
 		Annotations:           castInterfaceMap(d.Get("annotations").(map[string]interface{})),
 		Labels:                castInterfaceMap(d.Get("labels").(map[string]interface{})),
 		Taints:                castNodeTaints(d.Get("taints").([]interface{})),
@@ -538,9 +603,9 @@ func resourceNodepoolUpdate(ctx context.Context, d *schema.ResourceData, m inter
 
 	if nodePool != nil {
 		d.Set("node_size", nodePool.NodeSize)
-		d.Set("auto_scaling", nodePool.AutoScaling)
-		d.Set("min_size", nodePool.MinSize)
-		d.Set("max_size", nodePool.MaxSize)
+		setNodepoolSize(d, *nodePool)
+		d.Set("node_auto_replacement", nodePool.NodeAutoReplacement)
+		d.Set("upgrade_strategy", string(nodePool.UpgradeStrategy))
 		d.Set("annotations", nodePool.Annotations)
 		d.Set("labels", nodePool.Labels)
 		d.Set("security_updates_on_join", string(nodePool.SecurityUpdatesOnJoin))

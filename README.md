@@ -94,7 +94,7 @@ Each name links to its page in the Terraform Registry, with all attributes and a
 | [`acloud_organisation`](https://registry.terraform.io/providers/avisi-cloud/acloud/latest/docs/data-sources/organisation) | An organisation |
 | [`acloud_environment`](https://registry.terraform.io/providers/avisi-cloud/acloud/latest/docs/data-sources/environment) | An environment |
 | [`acloud_cluster`](https://registry.terraform.io/providers/avisi-cloud/acloud/latest/docs/data-sources/cluster) | A cluster in an environment |
-| [`acloud_nodepool`](https://registry.terraform.io/providers/avisi-cloud/acloud/latest/docs/data-sources/nodepool) | A node pool of a cluster (see [Known rough edges](#known-rough-edges)) |
+| [`acloud_nodepool`](https://registry.terraform.io/providers/avisi-cloud/acloud/latest/docs/data-sources/nodepool) | A node pool of a cluster by name |
 | [`acloud_nodepool_join_config`](https://registry.terraform.io/providers/avisi-cloud/acloud/latest/docs/data-sources/nodepool_join_config) | The join configuration of a Bring Your Own Node node pool |
 | [`acloud_cloud_account`](https://registry.terraform.io/providers/avisi-cloud/acloud/latest/docs/data-sources/cloud_account) | A cloud account by display name |
 | [`acloud_cloud_accounts`](https://registry.terraform.io/providers/avisi-cloud/acloud/latest/docs/data-sources/cloud_accounts) | All cloud accounts, optionally filtered |
@@ -130,12 +130,10 @@ Use the resources directly when you need something the modules don't expose.
 
 ## Known rough edges
 
-- **Import only works for `acloud_cloud_account`.** The other resources read with values that an import doesn't
-  set (`slug`, `environment`, `cluster`), so `terraform import` of an environment, cluster or node pool fails.
+- **Import only works for `acloud_cloud_account` and `acloud_nodepool`.** Environments and clusters read with values
+  that an import doesn't set (`slug`, `environment`), so `terraform import` of those fails.
 - **`acloud_nodepool` needs `upgrade_strategy` on create.** Leaving it out fails with
   `cannot parse upgradeStrategy: unsupported upgrade strategy`. Set one of the values on the resource page.
-- **The `acloud_nodepool` data source can't select a pool.** It has no input for the node pool ID, so it always
-  ends in `nodepool was not found`. Read node pools through `acloud_nodepool` resources or the modules instead.
 - **The `acloud_maintenance_schedule` data source requires `organisation`,** even when the provider sets one.
 
 ## Development

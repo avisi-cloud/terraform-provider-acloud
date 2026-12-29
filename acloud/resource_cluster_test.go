@@ -23,7 +23,7 @@ const (
 	testClusterSlug = "example-cluster"
 )
 
-// fakeClusterAPI is a minimal platform-api for a single cluster. It records the raw request bodies so tests can check
+// fakeClusterAPI is a minimal API for a single cluster. It records the raw request bodies so tests can check
 // which JSON keys the provider sends.
 type fakeClusterAPI struct {
 	t      *testing.T
